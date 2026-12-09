@@ -377,13 +377,18 @@ export class PetRenderer {
     ctx.scale(fitScale, fitScale);
 
     const breathY = Math.sin(state.breathPhase) * 1.6;
-    const drawW = m.drawW;
-    const drawH = m.drawH;
+    const isWideSprite = images.torso.naturalWidth > images.torso.naturalHeight;
+    const drawH = isWideSprite ? m.drawH * (540 / 495) : m.drawH;
+    const drawW = isWideSprite
+      ? drawH * (images.torso.naturalWidth / Math.max(1, images.torso.naturalHeight))
+      : m.drawW;
     const drawX = m.charX - drawW * 0.5;
     const drawY = m.baseCharY - drawH + breathY;
     const kbTop = m.kbCenterY - m.kbHeight * 0.5;
 
-    const [pivotNx, pivotNy] = meta.neckPivot;
+    const [pivotNx, pivotNy] = isWideSprite
+      ? meta.neckPivot
+      : ([0.521, 0.695] as [number, number]);
     const pivotX = drawX + drawW * pivotNx;
     const pivotY = drawY + drawH * pivotNy;
 
@@ -414,8 +419,8 @@ export class PetRenderer {
 
     if (state.expression === "idle") {
       ctx.drawImage(images.headIdleBase, relX, relY, drawW, drawH);
-      const maxEyeShiftX = drawW * 0.017;
-      const maxEyeShiftY = drawH * 0.012;
+      const maxEyeShiftX = drawW * (isWideSprite ? 0.0105 : 0.017);
+      const maxEyeShiftY = drawH * (isWideSprite ? 0.011 : 0.012);
       ctx.drawImage(
         images.headIdleEyes,
         relX + state.eyeGazeX * maxEyeShiftX,
@@ -444,10 +449,10 @@ export class PetRenderer {
     }
 
     // 3) Smooth cel-shaded anime arms & 5-finger chibi hands
-    const shLX = drawX + drawW * 0.411;
-    const shLY = drawY + drawH * 0.783;
-    const shRX = drawX + drawW * 0.608;
-    const shRY = drawY + drawH * 0.787;
+    const shLX = drawX + drawW * (isWideSprite ? 0.446 : 0.411);
+    const shLY = drawY + drawH * (isWideSprite ? 0.818 : 0.783);
+    const shRX = drawX + drawW * (isWideSprite ? 0.565 : 0.608);
+    const shRY = drawY + drawH * (isWideSprite ? 0.822 : 0.787);
 
     const { lTargetX, lTargetY, rTargetX, rTargetY, leftPose, rightPose, leftPressed, rightPressed } =
       this.computeHandTargets(m, layoutId, shLX, shLY, shRX, shRY, mouseX, mouseY, state, now);
@@ -496,7 +501,9 @@ export class PetRenderer {
     );
 
     // 4) Clipped shoulder overlay mask (tucks arm roots cleanly without EVER overlapping keyboard!)
-    const [bandTop, bandBottom] = meta.shoulderOverlayBand;
+    const [bandTop, bandBottom] = isWideSprite
+      ? meta.shoulderOverlayBand
+      : ([0.76, 0.94] as [number, number]);
     const srcY = Math.round(images.torso.height * bandTop);
     const srcH = Math.max(1, Math.round(images.torso.height * (bandBottom - bandTop)));
     const dstY = drawY + drawH * bandTop;

@@ -192,6 +192,9 @@ jobs:
         run: python pipeline/sync_version.py ${{ steps.meta.outputs.version }}
 
       - name: Install Pillow & generate bundled starter assets + icons
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
         run: |
           pip install pillow
           python pipeline/build_assets.py --chars 00017 00022 --bundled

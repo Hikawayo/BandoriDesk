@@ -118,7 +118,7 @@ async function bootstrap() {
   function speakEvent(charId: string, event: VoiceEvent, durationMs = 4200) {
     const sub = buildSubtitle(charId, event);
     const info = findInstalledInfo(charId);
-    sub.audioUrl = resolveVoiceAudioUrl(info?.localDir, event, info?.hasVoiceDir);
+    sub.audioUrl = resolveVoiceAudioUrl(charId, info?.localDir, event, info?.hasVoiceDir);
     showSubtitle(sub, durationMs);
   }
 

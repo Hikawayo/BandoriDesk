@@ -41,6 +41,14 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{
+    running: boolean;
+    done: number;
+    total: number;
+    failed: number;
+    currentName: string;
+  } | null>(null);
+  const batchCancelRef = useRef(false);
 
   const installedByChar = useMemo(() => {
     const map: Record<string, InstalledCharacterInfo[]> = {};
@@ -201,6 +209,84 @@ export const App: React.FC = () => {
     }
   }
 
+  async function handleDownloadAllCharacters() {
+    if (batchProgress?.running) return;
+    batchCancelRef.current = false;
+
+    let remoteEntries = catalogList;
+    if (remoteEntries.length === 0) {
+      setStatusMsg("正在同步远端角色清单…");
+      remoteEntries = await refreshCatalog(false);
+    }
+    if (remoteEntries.length === 0) {
+      setStatusMsg("未能获取远端清单，请检查网络或加速镜像设置");
+      return;
+    }
+
+    const pending = remoteEntries.filter((entry) => {
+      const local = (installedByChar[entry.id] ?? []).find((p) => p.costumeId === entry.costumeId);
+      return !local || local.version !== entry.version;
+    });
+
+    if (pending.length === 0) {
+      setStatusMsg("全部角色资源均已下载且为最新版本");
+      return;
+    }
+
+    let done = 0;
+    let failed = 0;
+    setBatchProgress({
+      running: true,
+      done: 0,
+      total: pending.length,
+      failed: 0,
+      currentName: pending[0].nameZh,
+    });
+
+    for (const entry of pending) {
+      if (batchCancelRef.current) break;
+      setDownloadingKey(`${entry.id}:${entry.costumeId}`);
+      setBatchProgress({
+        running: true,
+        done,
+        total: pending.length,
+        failed,
+        currentName: entry.nameZh,
+      });
+      try {
+        await invoke<InstalledCharacterInfo>("download_character_pack", { entry });
+        await refreshInstalled();
+      } catch {
+        failed += 1;
+      }
+      done += 1;
+      setBatchProgress({
+        running: true,
+        done,
+        total: pending.length,
+        failed,
+        currentName: entry.nameZh,
+      });
+    }
+
+    setDownloadingKey(null);
+    const cancelled = batchCancelRef.current;
+    setBatchProgress({
+      running: false,
+      done,
+      total: pending.length,
+      failed,
+      currentName: "",
+    });
+    if (cancelled) {
+      setStatusMsg(`已停止批量下载（已完成 ${done}/${pending.length}）`);
+    } else if (failed > 0) {
+      setStatusMsg(`批量下载完成：成功 ${done - failed} 个，失败 ${failed} 个，可再次点击重试`);
+    } else {
+      setStatusMsg(`全部 ${done} 套角色资源已下载并更新完成！`);
+    }
+  }
+
   async function handleCheckUpdate() {
     setCheckingUpdate(true);
     try {
@@ -231,6 +317,14 @@ export const App: React.FC = () => {
     return CHARACTERS.filter((c) => c.bandId === selectedBand);
   }, [selectedBand]);
 
+  const pendingDownloadCount = useMemo(() => {
+    if (catalogList.length === 0) return CHARACTERS.length;
+    return catalogList.filter((entry) => {
+      const local = (installedByChar[entry.id] ?? []).find((p) => p.costumeId === entry.costumeId);
+      return !local || local.version !== entry.version;
+    }).length;
+  }, [catalogList, installedByChar]);
+
   const birthdayIds = useMemo(() => getTodayBirthdayCharacters(), []);
   const activePairEgg = useMemo(
     () =>
@@ -259,7 +353,6 @@ export const App: React.FC = () => {
       <header className="topbar">
         <div>
           <h1>BandoriDesk</h1>
-          <p className="subtitle">极简邦邦桌面陪伴 · 40 人 · 听歌律动 · 双人同屏 · 语音气泡</p>
         </div>
         <nav className="tabs" role="tablist">
           <button
@@ -359,15 +452,65 @@ export const App: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <button
-                className="btn-secondary"
-                disabled={catalogLoading}
-                onClick={() => void refreshCatalog(true)}
-                type="button"
-              >
-                {catalogLoading ? "同步中…" : "刷新清单"}
-              </button>
+              <div className="action-row">
+                {batchProgress?.running ? (
+                  <button
+                    className="btn-secondary"
+                    onClick={() => {
+                      batchCancelRef.current = true;
+                    }}
+                    type="button"
+                  >
+                    停止下载
+                  </button>
+                ) : (
+                  <button
+                    className="btn-primary"
+                    disabled={catalogLoading || downloadingKey !== null}
+                    onClick={() => void handleDownloadAllCharacters()}
+                    type="button"
+                  >
+                    {pendingDownloadCount > 0
+                      ? `一键下载全部 (${pendingDownloadCount})`
+                      : "全部角色已是最新"}
+                  </button>
+                )}
+                <button
+                  className="btn-secondary"
+                  disabled={catalogLoading || batchProgress?.running}
+                  onClick={() => void refreshCatalog(true)}
+                  type="button"
+                >
+                  {catalogLoading ? "同步中…" : "刷新清单"}
+                </button>
+              </div>
             </div>
+
+            {batchProgress && (
+              <div className="batch-progress">
+                <div className="batch-progress-head">
+                  <span>
+                    {batchProgress.running
+                      ? `正在下载：${batchProgress.currentName}`
+                      : batchProgress.failed > 0
+                        ? `下载结束（失败 ${batchProgress.failed} 个）`
+                        : "全部角色资源下载完成"}
+                  </span>
+                  <strong>
+                    {batchProgress.done} / {batchProgress.total}（
+                    {Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%）
+                  </strong>
+                </div>
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="char-grid">
               {filteredChars.map((ch) => {
@@ -407,7 +550,7 @@ export const App: React.FC = () => {
                   <button
                     key={ch.id}
                     className={isPrimary || isPartner ? "char-card active" : "char-card"}
-                    disabled={isDownloading}
+                    disabled={isDownloading || batchProgress?.running}
                     onClick={() => void ensureInstalledAndSelect(ch.id, "casual", ch.bundled)}
                     style={{ "--char-color": ch.color } as React.CSSProperties}
                     type="button"
@@ -439,20 +582,43 @@ export const App: React.FC = () => {
                   onChange={(e) => void updateSettings({ dualMode: e.target.checked })}
                 />
               </label>
-              <div className="action-row" style={{ marginTop: 10 }}>
-                <button
-                  className="btn-secondary"
-                  onClick={() =>
-                    void updateSettings({
-                      dualMode: true,
-                      activeCharacterId: "gbp-017",
-                      partnerCharacterId: "gbp-022",
-                    })
-                  }
-                  type="button"
-                >
-                  一键召唤：冰川日菜 + 冰川纱夜
-                </button>
+              <div className="setting-row">
+                <span>
+                  当前同屏组合：
+                  <strong>{CHARACTER_BY_ID[settings.activeCharacterId]?.nameZh ?? "未选择"}</strong>
+                  {settings.dualMode && (
+                    <>
+                      {" + "}
+                      <strong>{CHARACTER_BY_ID[settings.partnerCharacterId]?.nameZh ?? "未选择"}</strong>
+                    </>
+                  )}
+                </span>
+                <div className="action-row">
+                  <button
+                    className="btn-secondary"
+                    onClick={() => {
+                      setPickTarget("partner");
+                      setTab("characters");
+                    }}
+                    type="button"
+                  >
+                    选择任意搭档
+                  </button>
+                  {settings.dualMode && (
+                    <button
+                      className="btn-secondary"
+                      onClick={() =>
+                        void updateSettings({
+                          activeCharacterId: settings.partnerCharacterId,
+                          partnerCharacterId: settings.activeCharacterId,
+                        })
+                      }
+                      type="button"
+                    >
+                      互换左右站位
+                    </button>
+                  )}
+                </div>
               </div>
               {activePairEgg && (
                 <div className="update-box">

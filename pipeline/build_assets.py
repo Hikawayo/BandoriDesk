@@ -22,6 +22,7 @@ import hashlib
 import json
 import math
 import struct
+import sys
 import time
 import urllib.request
 import zipfile
@@ -29,11 +30,30 @@ from io import BytesIO
 from pathlib import Path
 from PIL import Image
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 BESTDORI_BASE = "https://bestdori.com/assets/jp/sdchara"
-USER_AGENT = "Mozilla/5.0 (compatible; BandoriDesk-AssetBuilder/1.0)"
+BESTDORI_VOICE_BASE = "https://bestdori.com/assets/jp/sound/voice/system_rip"
+USER_AGENT = "Mozilla/5.0 (compatible; BandoriDesk-AssetBuilder/2.0)"
 DEFAULT_RELEASE_BASE = (
     "https://github.com/Hikawayo/BandoriDesk/releases/download/assets-v1"
 )
+
+SKEL_URLS = {
+    "default": f"{BESTDORI_BASE}/model/s000_templete_rip/s000_templete.skel",
+    "morfonica": f"{BESTDORI_BASE}/model/s000_templete_morfonica_rip/s000_templete_morfonica.skel",
+    "ras": f"{BESTDORI_BASE}/model/s000_templete_ras_rip/s000_templete_RAS.skel",
+    "mygo": f"{BESTDORI_BASE}/model/s000_templete_mygo_rip/s000_templete_MyGO.skel",
+}
+
+VOICE_CLIPS = [
+    ("greeting", "systemLoginBonus", 1),
+    ("happy", "systemBand", 1),
+    ("love", "systemLoginBonus", 2),
+    ("react", "systemProfile", 1),
+    ("rest", "systemStory", 1),
+]
 
 CHARACTERS = [
     # Poppin'Party (1-5)
@@ -96,12 +116,18 @@ SKIP_SLOTS = {
     "arm_R",
     "handR",
     "hand_R",
+    "hand_rui",
+    "F_sleeveBack",
+    "F_sleeveOver",
     "F_itemL",
     "F_itemR",
     "F_itemR2",
     "F_itemB",
-    "F_glasses",
-    "F_Kasumistar",
+    "itemB",
+    "F_Violin",
+    "F_Violin2",
+    "F_Violin3",
+    "root",
     "skeletonsizeimage",
 }
 
@@ -469,8 +495,8 @@ def parse_atlas(text: str):
 
 def render_layers(world, slots, atts, regions, sheet: Image.Image, expr: str, slot_filter=None) -> Image.Image:
     expr_map = EXPRESSIONS[expr]
-    cw, ch = 800, 900
-    ox, oy = 400.0, 750.0
+    cw, ch = 800, 950
+    ox, oy = 400.0, 800.0
     canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
 
     for s in slots:
@@ -539,12 +565,9 @@ def render_layers(world, slots, atts, regions, sheet: Image.Image, expr: str, sl
         layer = crop.transform((cw, ch), Image.AFFINE, (i00, i01, itx, i10, i11, ity), resample=Image.BICUBIC)
         canvas = Image.alpha_composite(canvas, layer)
 
-    fw_h = 495.0
-    fw_w = fw_h * (224.0 / 278.0)
-    cx = 400.0
-    y_top = 14.0
-    crop_box = (round(cx - fw_w / 2), round(y_top), round(cx + fw_w / 2), round(y_top + fw_h))
-    return canvas.crop(crop_box).resize((448, 556), Image.Resampling.LANCZOS)
+    # Wide non-clipping crop (660x540 -> 550x450) covers all 40 characters including Ako/Arisa/CHU2/PAREO twintails
+    crop_box = (70, 10, 730, 550)
+    return canvas.crop(crop_box).resize((550, 450), Image.Resampling.LANCZOS)
 
 
 BAND_TEMPLATE_SUFFIX = {
@@ -554,8 +577,40 @@ BAND_TEMPLATE_SUFFIX = {
 }
 
 
-def build_character(world, slots, atts, char_row, out_dir: Path, variant: str = "1024", asset_version: str = "1.0.0"):
+def is_valid_mp3(data: bytes) -> bool:
+    if len(data) < 512:
+        return False
+    return data[:3] == b"ID3" or (data[0] == 0xFF and (data[1] & 0xE0) == 0xE0)
+
+
+def download_character_voices(bestdori_id: str, char_dir: Path) -> list[Path]:
+    num = int(bestdori_id)
+    voice_dir = char_dir / "voice"
+    voice_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for event_key, prefix, idx in VOICE_CLIPS:
+        url = f"{BESTDORI_VOICE_BASE}/{prefix}_{num:03d}_{idx}.mp3"
+        try:
+            payload = fetch_bytes(url, retries=2)
+            if is_valid_mp3(payload):
+                out_mp3 = voice_dir / f"{event_key}.mp3"
+                out_mp3.write_bytes(payload)
+                written.append(out_mp3)
+        except Exception:
+            pass
+    return written
+
+
+def build_character(
+    skel_map: dict,
+    char_row,
+    out_dir: Path,
+    variant: str = "1024",
+    asset_version: str = "2.0.0",
+    with_voices: bool = True,
+):
     bestdori_id, char_id, slug, band_id, name_zh, name_ja, color = char_row
+    world, slots, atts = skel_map.get(band_id, skel_map["default"])
     tmpl = BAND_TEMPLATE_SUFFIX.get(band_id, "u000_templete")
     prefix = f"assets-star-forassetbundle-startapp-sdchara-builddata-{bestdori_id}_{variant}"
     atlas_url = f"{BESTDORI_BASE}/builddata_rip/{prefix}-{tmpl}.atlas.txt"
@@ -590,12 +645,15 @@ def build_character(world, slots, atts, char_row, out_dir: Path, variant: str = 
     for expr in EXPRESSIONS:
         layers.append((f"head_{expr}", expr, is_head_front))
 
-    written_files = []
+    written_files: list[Path] = []
     for layer_name, expr, pred in layers:
         img = render_layers(world, slots, atts, regions, sheet, expr, slot_filter=pred)
         out_file = char_dir / f"{layer_name}.webp"
         img.save(out_file, "WEBP", quality=90, method=6)
         written_files.append(out_file)
+
+    if with_voices:
+        written_files.extend(download_character_voices(bestdori_id, char_dir))
 
     manifest = {
         "id": char_id,
@@ -607,13 +665,13 @@ def build_character(world, slots, atts, char_row, out_dir: Path, variant: str = 
         "color": color,
         "costumeId": "casual",
         "version": asset_version,
-        "neckPivot": [0.521, 0.695],
-        "shoulderOverlayBand": [0.76, 0.94],
+        "neckPivot": [0.513, 0.737],
+        "shoulderOverlayBand": [0.796, 0.961],
     }
     manifest_file = char_dir / "manifest.json"
     manifest_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     written_files.append(manifest_file)
-    print(f"[OK] {char_id} ({name_zh}) -> {char_dir} ({len(written_files)} files)")
+    print(f"[OK] {char_id} ({slug}) -> {char_dir} ({len(written_files)} files)")
     return char_dir, manifest, written_files
 
 
@@ -622,8 +680,8 @@ def package_character(char_dir: Path, manifest: dict, files: list[Path], pkg_dir
     zip_name = f"{manifest['id']}.zip"
     zip_path = pkg_dir / zip_name
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for f in sorted(files, key=lambda p: p.name):
-            zf.write(f, arcname=f.name)
+        for f in sorted(files, key=lambda p: p.relative_to(char_dir).as_posix()):
+            zf.write(f, arcname=f.relative_to(char_dir).as_posix())
     raw = zip_path.read_bytes()
     sha256 = hashlib.sha256(raw).hexdigest()
     return {
@@ -650,24 +708,38 @@ def main():
     parser.add_argument("--chars", nargs="+", default=["00017", "00022"], help="Bestdori IDs (e.g. 00017 00022)")
     parser.add_argument("--bundled", action="store_true", help="Output to src/assets/bundled for Vite bundling")
     parser.add_argument("--package", action="store_true", help="Package each character as .zip + catalog.json")
+    parser.add_argument("--no-voices", action="store_true", help="Skip downloading official voice MP3 clips")
     parser.add_argument("--out-dir", default="dist-assets", help="Output directory when not --bundled")
     parser.add_argument("--release-base", default=DEFAULT_RELEASE_BASE, help="Base URL for catalog downloadUrl")
-    parser.add_argument("--asset-version", default="1.0.0", help="Asset pack version string")
+    parser.add_argument("--asset-version", default="2.0.0", help="Asset pack version string")
     args = parser.parse_args()
 
     by_bid = {row[0]: row for row in CHARACTERS}
     selected = CHARACTERS if args.all else [by_bid[cid.zfill(5)] for cid in args.chars]
 
-    skel_bytes = fetch_bytes(f"{BESTDORI_BASE}/model/s000_templete_rip/s000_templete.skel")
-    bones, slots, atts = parse_spine40_skel(skel_bytes)
-    world = compute_bone_world(bones)
+    needed_skels = {"default"}
+    for row in selected:
+        if row[3] in SKEL_URLS:
+            needed_skels.add(row[3])
+
+    skel_map = {}
+    for key in sorted(needed_skels):
+        skel_bytes = fetch_bytes(SKEL_URLS[key])
+        bones, slots, atts = parse_spine40_skel(skel_bytes)
+        skel_map[key] = (compute_bone_world(bones), slots, atts)
 
     out_root = Path("src/assets/bundled") if args.bundled else Path(args.out_dir) / "raw"
     pkg_dir = Path(args.out_dir) / "packages"
     catalog_entries = []
 
     for row in selected:
-        char_dir, manifest, files = build_character(world, slots, atts, row, out_root, asset_version=args.asset_version)
+        char_dir, manifest, files = build_character(
+            skel_map,
+            row,
+            out_root,
+            asset_version=args.asset_version,
+            with_voices=not args.no_voices,
+        )
         if args.package:
             entry = package_character(char_dir, manifest, files, pkg_dir, args.release_base)
             catalog_entries.append(entry)

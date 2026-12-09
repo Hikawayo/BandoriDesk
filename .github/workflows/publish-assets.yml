@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       asset_version:
-        description: "Asset catalog version (e.g. 1.0.0)"
+        description: "Asset catalog version (e.g. 2.0.0)"
         required: false
-        default: "1.0.0"
+        default: "2.0.0"
 
 permissions:
   contents: write
@@ -33,7 +33,7 @@ jobs:
 
       - name: Build all 40 GBP character ZIP packs + catalog.json
         run: |
-          VER="${{ github.event.inputs.asset_version || '1.0.0' }}"
+          VER="${{ github.event.inputs.asset_version || '2.0.0' }}"
           python3 pipeline/build_assets.py --all --package --out-dir dist-assets --asset-version "$VER"
           ls -lh dist-assets/packages/
 

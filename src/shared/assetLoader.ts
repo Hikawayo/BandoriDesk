@@ -7,6 +7,11 @@ const bundledGlob = import.meta.glob("../assets/bundled/*/*.webp", {
   import: "default",
 }) as Record<string, string>;
 
+const bundledVoiceGlob = import.meta.glob("../assets/bundled/*/voice/*.mp3", {
+  eager: true,
+  import: "default",
+}) as Record<string, string>;
+
 function getBundledUrl(slug: string, filename: string): string | null {
   const suffix = `/bundled/${slug}/${filename}`;
   for (const [path, url] of Object.entries(bundledGlob)) {
@@ -15,6 +20,25 @@ function getBundledUrl(slug: string, filename: string): string | null {
     }
   }
   return null;
+}
+
+function getBundledVoiceUrl(slug: string, clipName: string): string | undefined {
+  const suffix = `/bundled/${slug}/voice/${clipName}.mp3`;
+  for (const [path, url] of Object.entries(bundledVoiceGlob)) {
+    if (path.endsWith(suffix)) {
+      return url;
+    }
+  }
+  return undefined;
+}
+
+function mapEventToVoiceClip(event: string): string {
+  if (event.startsWith("greeting")) return "greeting";
+  if (event === "happy" || event === "milestone" || event === "pomodoro_done") return "happy";
+  if (event === "love" || event === "birthday") return "love";
+  if (event === "boop" || event === "angry" || event === "dizzy") return "react";
+  if (event === "sleep" || event === "sedentary") return "rest";
+  return "greeting";
 }
 
 export function resolveCharacterLayerUrls(
@@ -66,11 +90,19 @@ export function resolveCharacterLayerUrls(
 }
 
 export function resolveVoiceAudioUrl(
+  charId: string,
   localDir: string | null | undefined,
   event: string,
   hasVoiceDir?: boolean,
 ): string | undefined {
-  if (!localDir || !hasVoiceDir) return undefined;
-  const cleanDir = localDir.replace(/\\/g, "/").replace(/\/+$/, "");
-  return convertFileSrc(`${cleanDir}/voice/${event}.mp3`);
+  const clip = mapEventToVoiceClip(event);
+  if (localDir && hasVoiceDir) {
+    const cleanDir = localDir.replace(/\\/g, "/").replace(/\/+$/, "");
+    return convertFileSrc(`${cleanDir}/voice/${clip}.mp3`);
+  }
+  const meta = CHARACTER_BY_ID[charId];
+  if (meta) {
+    return getBundledVoiceUrl(meta.slug, clip);
+  }
+  return undefined;
 }
