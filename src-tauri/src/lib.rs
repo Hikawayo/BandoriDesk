@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -16,9 +17,12 @@ const RELEASES_API_URL: &str =
     "https://api.github.com/repos/Hikawayo/BandoriDesk/releases/latest";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub active_character_id: String,
+    pub dual_mode: bool,
+    pub partner_character_id: String,
+    pub active_costumes: HashMap<String, String>,
     pub scale: f64,
     pub always_on_top: bool,
     pub click_through: bool,
@@ -26,6 +30,12 @@ pub struct AppSettings {
     pub show_keyboard: bool,
     pub eye_tracking: bool,
     pub sleep_timeout_sec: u64,
+    pub music_sync: bool,
+    pub voice_enabled: bool,
+    pub voice_volume: f64,
+    pub show_subtitles: bool,
+    pub sedentary_reminder_min: u64,
+    pub pomodoro_minutes: u64,
     pub catalog_url: String,
     pub mirror_prefix: String,
 }
@@ -34,6 +44,9 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             active_character_id: "gbp-017".to_string(),
+            dual_mode: false,
+            partner_character_id: "gbp-022".to_string(),
+            active_costumes: HashMap::new(),
             scale: 1.0,
             always_on_top: true,
             click_through: false,
@@ -41,6 +54,12 @@ impl Default for AppSettings {
             show_keyboard: true,
             eye_tracking: true,
             sleep_timeout_sec: 300,
+            music_sync: true,
+            voice_enabled: true,
+            voice_volume: 0.7,
+            show_subtitles: true,
+            sedentary_reminder_min: 45,
+            pomodoro_minutes: 25,
             catalog_url: DEFAULT_CATALOG_URL.to_string(),
             mirror_prefix: String::new(),
         }
@@ -58,6 +77,8 @@ pub struct CatalogCharacterEntry {
     pub name_ja: String,
     pub color: String,
     pub costume_id: String,
+    #[serde(default)]
+    pub costume_name: Option<String>,
     pub version: String,
     pub sha256: String,
     pub size_bytes: u64,
@@ -99,6 +120,7 @@ pub struct AppUpdateInfo {
     pub has_update: bool,
     pub release_notes: String,
     pub release_url: String,
+    pub installer_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +133,12 @@ struct GlobalInputEvent {
 struct CursorMoveEvent {
     x: f64,
     y: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BeatEvent {
+    level: f32,
+    beat: bool,
 }
 
 struct SettingsState(Mutex<AppSettings>);
@@ -147,7 +175,8 @@ fn apply_window_settings(app: &AppHandle, s: &AppSettings) {
         let _ = win.set_always_on_top(s.always_on_top);
         let _ = win.set_ignore_cursor_events(s.click_through);
         let scale = s.scale.clamp(0.5, 2.0);
-        let w = (300.0 * scale).round();
+        let base_w = if s.dual_mode { 560.0 } else { 300.0 };
+        let w = (base_w * scale).round();
         let h = (360.0 * scale).round();
         let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
     }
@@ -204,6 +233,15 @@ fn trigger_emotion(app: AppHandle, emotion: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn trigger_action(app: AppHandle, action: String) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.emit("bandori:action", action)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn open_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
@@ -212,7 +250,7 @@ fn open_settings_window(app: AppHandle) -> Result<(), String> {
     }
     WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
         .title("BandoriDesk 设置与角色库")
-        .inner_size(860.0, 620.0)
+        .inner_size(880.0, 640.0)
         .min_inner_size(680.0, 480.0)
         .center()
         .resizable(true)
@@ -231,16 +269,23 @@ fn get_installed_characters(app: AppHandle) -> Result<Vec<InstalledCharacterInfo
         if !char_path.is_dir() {
             continue;
         }
-        let costume_dir = char_path.join("casual");
-        let manifest_path = costume_dir.join("manifest.json");
-        if let Ok(raw) = fs::read_to_string(&manifest_path) {
-            if let Ok(m) = serde_json::from_str::<LocalManifest>(&raw) {
-                list.push(InstalledCharacterInfo {
-                    id: m.id,
-                    costume_id: m.costume_id,
-                    version: m.version,
-                    local_dir: costume_dir.to_string_lossy().to_string(),
-                });
+        if let Ok(costumes) = fs::read_dir(&char_path) {
+            for cos_entry in costumes.flatten() {
+                let costume_dir = cos_entry.path();
+                if !costume_dir.is_dir() {
+                    continue;
+                }
+                let manifest_path = costume_dir.join("manifest.json");
+                if let Ok(raw) = fs::read_to_string(&manifest_path) {
+                    if let Ok(m) = serde_json::from_str::<LocalManifest>(&raw) {
+                        list.push(InstalledCharacterInfo {
+                            id: m.id,
+                            costume_id: m.costume_id,
+                            version: m.version,
+                            local_dir: costume_dir.to_string_lossy().to_string(),
+                        });
+                    }
+                }
             }
         }
     }
@@ -257,7 +302,7 @@ async fn fetch_remote_catalog(
     };
     let final_url = apply_mirror(&catalog_url, &mirror_prefix);
     let client = reqwest::Client::builder()
-        .user_agent("BandoriDesk/1.0")
+        .user_agent("BandoriDesk/2.0")
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
@@ -282,7 +327,7 @@ async fn download_character_pack(
     let final_url = apply_mirror(&entry.download_url, &mirror_prefix);
 
     let client = reqwest::Client::builder()
-        .user_agent("BandoriDesk/1.0")
+        .user_agent("BandoriDesk/2.0")
         .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
@@ -310,7 +355,7 @@ async fn download_character_pack(
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(name) = file.enclosed_name().and_then(|p| p.file_name()).map(|n| n.to_owned()) else {
+        let Some(name) = file.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_owned())) else {
             continue;
         };
         let out_path = target_dir.join(name);
@@ -330,7 +375,7 @@ async fn download_character_pack(
 async fn check_app_update() -> Result<AppUpdateInfo, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let client = reqwest::Client::builder()
-        .user_agent("BandoriDesk/1.0")
+        .user_agent("BandoriDesk/2.0")
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
@@ -348,6 +393,7 @@ async fn check_app_update() -> Result<AppUpdateInfo, String> {
             has_update: false,
             release_notes: String::new(),
             release_url: "https://github.com/Hikawayo/BandoriDesk/releases".to_string(),
+            installer_url: None,
         });
     }
 
@@ -363,13 +409,62 @@ async fn check_app_update() -> Result<AppUpdateInfo, String> {
         .unwrap_or("https://github.com/Hikawayo/BandoriDesk/releases")
         .to_string();
 
+    let installer_url = json["assets"].as_array().and_then(|assets| {
+        assets.iter().find_map(|a| {
+            let name = a["name"].as_str()?;
+            if name.to_lowercase().ends_with(".exe") {
+                a["browser_download_url"].as_str().map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+    });
+
     Ok(AppUpdateInfo {
         has_update: tag != current,
         current_version: current,
         latest_version: tag,
         release_notes: notes,
         release_url: url,
+        installer_url,
     })
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    state: tauri::State<'_, SettingsState>,
+    installer_url: String,
+) -> Result<(), String> {
+    let mirror_prefix = { state.0.lock().unwrap().mirror_prefix.clone() };
+    let final_url = apply_mirror(&installer_url, &mirror_prefix);
+
+    let client = reqwest::Client::builder()
+        .user_agent("BandoriDesk/2.0")
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let bytes = client
+        .get(&final_url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .bytes()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let installer_path = std::env::temp_dir().join("BandoriDesk-Update-Setup.exe");
+    fs::write(&installer_path, &bytes).map_err(|e| e.to_string())?;
+
+    std::process::Command::new(&installer_path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+
+    app.exit(0);
+    Ok(())
 }
 
 fn is_left_key(key: rdev::Key) -> bool {
@@ -446,8 +541,92 @@ fn spawn_global_input_listener(app: AppHandle) {
     });
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_music_beat_listener(app: AppHandle) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    std::thread::spawn(move || {
+        let host = cpal::default_host();
+        let Some(device) = host.default_output_device() else {
+            return;
+        };
+        let Ok(config) = device.default_output_config() else {
+            return;
+        };
+
+        let last_emit = Mutex::new(Instant::now());
+        let avg_energy = Mutex::new(0.05_f32);
+        let app_clone = app.clone();
+
+        let process_rms = move |rms: f32| {
+            let mut last = last_emit.lock().unwrap();
+            if last.elapsed() < Duration::from_millis(50) {
+                return;
+            }
+            *last = Instant::now();
+            if rms < 0.015 {
+                return;
+            }
+            let mut avg = avg_energy.lock().unwrap();
+            let beat = rms > *avg * 1.32 && rms > 0.04;
+            *avg = *avg * 0.88 + rms * 0.12;
+            let level = (rms * 4.2).clamp(0.0, 1.0);
+            let _ = app_clone.emit("bandori:beat", BeatEvent { level, beat });
+        };
+
+        let sample_format = config.sample_format();
+        let stream_config: cpal::StreamConfig = config.into();
+        let stream_result = match sample_format {
+            cpal::SampleFormat::F32 => device.build_input_stream(
+                &stream_config,
+                move |data: &[f32], _| {
+                    if data.is_empty() {
+                        return;
+                    }
+                    let sum: f32 = data.iter().map(|s| s * s).sum();
+                    process_rms((sum / data.len() as f32).sqrt());
+                },
+                |_| {},
+                None,
+            ),
+            cpal::SampleFormat::I16 => device.build_input_stream(
+                &stream_config,
+                move |data: &[i16], _| {
+                    if data.is_empty() {
+                        return;
+                    }
+                    let sum: f32 = data
+                        .iter()
+                        .map(|&s| {
+                            let f = s as f32 / i16::MAX as f32;
+                            f * f
+                        })
+                        .sum();
+                    process_rms((sum / data.len() as f32).sqrt());
+                },
+                |_| {},
+                None,
+            ),
+            _ => return,
+        };
+
+        if let Ok(stream) = stream_result {
+            if stream.play().is_ok() {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_music_beat_listener(_app: AppHandle) {}
+
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let open_settings = MenuItem::with_id(app, "open_settings", "角色库与设置", true, None::<&str>)?;
+    let toggle_dual = MenuItem::with_id(app, "toggle_dual", "切换双人同屏", true, None::<&str>)?;
+    let toggle_pomo = MenuItem::with_id(app, "toggle_pomo", "开始 / 停止番茄钟", true, None::<&str>)?;
     let toggle_click = MenuItem::with_id(app, "toggle_click_through", "切换鼠标穿透", true, None::<&str>)?;
     let toggle_vis = MenuItem::with_id(app, "toggle_visibility", "显示 / 隐藏桌宠", true, None::<&str>)?;
 
@@ -468,7 +647,16 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let sep = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
-        &[&open_settings, &emotions_menu, &toggle_click, &toggle_vis, &sep, &quit],
+        &[
+            &open_settings as &dyn IsMenuItem<_>,
+            &emotions_menu,
+            &toggle_dual,
+            &toggle_pomo,
+            &toggle_click,
+            &toggle_vis,
+            &sep,
+            &quit,
+        ],
     )?;
 
     TrayIconBuilder::new()
@@ -478,6 +666,19 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_settings" => {
                 let _ = open_settings_window(app.clone());
+            }
+            "toggle_dual" => {
+                let state = app.state::<SettingsState>();
+                let next = {
+                    let mut guard = state.0.lock().unwrap();
+                    guard.dual_mode = !guard.dual_mode;
+                    guard.clone()
+                };
+                apply_window_settings(app, &next);
+                let _ = app.emit("bandori:settings-updated", &next);
+            }
+            "toggle_pomo" => {
+                let _ = trigger_action(app.clone(), "toggle_pomodoro".to_string());
             }
             "toggle_click_through" => {
                 let state = app.state::<SettingsState>();
@@ -535,18 +736,21 @@ pub fn run() {
             apply_window_settings(&handle, &initial);
             app.manage(SettingsState(Mutex::new(initial)));
             setup_tray(&handle)?;
-            spawn_global_input_listener(handle);
+            spawn_global_input_listener(handle.clone());
+            spawn_music_beat_listener(handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
             trigger_emotion,
+            trigger_action,
             open_settings_window,
             get_installed_characters,
             fetch_remote_catalog,
             download_character_pack,
             check_app_update,
+            download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BandoriDesk");

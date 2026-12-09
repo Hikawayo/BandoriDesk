@@ -7,8 +7,17 @@
   </head>
   <body>
     <div id="pet-root">
+      <div id="pet-bubble" class="hidden" role="status" aria-live="polite">
+        <div class="bubble-header">
+          <span id="bubble-speaker"></span>
+        </div>
+        <div id="bubble-ja" class="bubble-ja"></div>
+        <div id="bubble-zh" class="bubble-zh"></div>
+      </div>
+      <div id="pomodoro-badge" class="hidden"></div>
       <canvas id="pet-canvas"></canvas>
       <div id="pet-hud" aria-label="快捷工具栏">
+        <button id="btn-pomodoro" title="番茄钟专注 (25分钟)" type="button">⏱</button>
         <button id="btn-emotion" title="切换表情测试" type="button">✦</button>
         <button id="btn-settings" title="角色库与设置" type="button">⚙</button>
       </div>

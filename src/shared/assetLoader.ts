@@ -64,3 +64,9 @@ export function resolveCharacterLayerUrls(
     headIdleTop: get("head_idle_top.webp") ?? headIdle,
   };
 }
+
+export function resolveVoiceAudioUrl(localDir: string | null | undefined, event: string): string | undefined {
+  if (!localDir) return undefined;
+  const cleanDir = localDir.replace(/[\\/]+$/, "");
+  return convertFileSrc(`${cleanDir}/voice/${event}.mp3`);
+}

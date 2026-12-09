@@ -36,41 +36,49 @@ DEFAULT_RELEASE_BASE = (
 )
 
 CHARACTERS = [
+    # Poppin'Party (1-5)
     ("00001", "gbp-001", "kasumi", "popipa", "户山香澄", "戸山 香澄", "#FF5522"),
     ("00002", "gbp-002", "tae", "popipa", "花园多惠", "花園 たえ", "#0077DD"),
     ("00003", "gbp-003", "rimi", "popipa", "牛込里美", "牛込 りみ", "#FF55BB"),
     ("00004", "gbp-004", "saaya", "popipa", "山吹沙绫", "山吹 沙綾", "#FFCC11"),
     ("00005", "gbp-005", "arisa", "popipa", "市谷有咲", "市ヶ谷 有咲", "#AA66DD"),
+    # Afterglow (6-10)
     ("00006", "gbp-006", "ran", "afterglow", "美竹兰", "美竹 蘭", "#EE0022"),
     ("00007", "gbp-007", "moca", "afterglow", "青叶摩卡", "青葉 モカ", "#00CCAA"),
     ("00008", "gbp-008", "himari", "afterglow", "上原绯玛丽", "上原 ひまり", "#FF9999"),
     ("00009", "gbp-009", "tomoe", "afterglow", "宇田川巴", "宇田川 巴", "#BB0033"),
     ("00010", "gbp-010", "tsugumi", "afterglow", "羽泽鸫", "羽沢 つぐみ", "#FFEE88"),
+    # Hello, Happy World! (11-15)
     ("00011", "gbp-011", "kokoro", "hhw", "弦卷心", "弦巻 こころ", "#FFEE22"),
     ("00012", "gbp-012", "kaoru", "hhw", "濑田薰", "瀬田 薫", "#AA33CC"),
     ("00013", "gbp-013", "hagumi", "hhw", "北泽育美", "北沢 はぐみ", "#FF9922"),
     ("00014", "gbp-014", "kanon", "hhw", "松原花音", "松原 花音", "#44DDFF"),
     ("00015", "gbp-015", "misaki", "hhw", "奥泽美咲", "奥沢 美咲", "#006699"),
+    # Pastel*Palettes (16-20)
     ("00016", "gbp-016", "aya", "pasupa", "丸山彩", "丸山 彩", "#FF88BB"),
     ("00017", "gbp-017", "hina", "pasupa", "冰川日菜", "氷川 日菜", "#55DDEE"),
     ("00018", "gbp-018", "chisato", "pasupa", "白鹭千圣", "白鷺 千聖", "#FFEEAA"),
     ("00019", "gbp-019", "maya", "pasupa", "大和麻弥", "大和 麻弥", "#99DD88"),
     ("00020", "gbp-020", "eve", "pasupa", "若宫伊芙", "若宮 イヴ", "#DDBBFF"),
+    # Roselia (21-25)
     ("00021", "gbp-021", "yukina", "roselia", "凑友希那", "湊 友希那", "#881188"),
     ("00022", "gbp-022", "sayo", "roselia", "冰川纱夜", "氷川 紗夜", "#00AABB"),
     ("00023", "gbp-023", "lisa", "roselia", "今井莉莎", "今井 リサ", "#DD2200"),
     ("00024", "gbp-024", "ako", "roselia", "宇田川亚子", "宇田川 あこ", "#DD0088"),
     ("00025", "gbp-025", "rinko", "roselia", "白金燐子", "白金 燐子", "#BBBBBB"),
+    # Morfonica (26-30)
     ("00026", "gbp-026", "mashiro", "morfonica", "仓田真白", "倉田 ましろ", "#6677CC"),
     ("00027", "gbp-027", "touko", "morfonica", "桐谷透子", "桐ヶ谷 透子", "#EE6666"),
     ("00028", "gbp-028", "nanami", "morfonica", "广町七深", "広町 七深", "#EE7744"),
     ("00029", "gbp-029", "tsukushi", "morfonica", "二叶筑紫", "二葉 つくし", "#EE7788"),
     ("00030", "gbp-030", "rui", "morfonica", "八潮瑠唯", "八潮 瑠唯", "#669988"),
+    # RAISE A SUILEN (31-35)
     ("00031", "gbp-031", "layer", "ras", "和奏瑞依", "レイヤ", "#CC0000"),
     ("00032", "gbp-032", "lock", "ras", "朝日六花", "ロック", "#AAEE22"),
     ("00033", "gbp-033", "masking", "ras", "佐藤益木", "マスキング", "#EEBB44"),
     ("00034", "gbp-034", "pareo", "ras", "鳰原令王那", "パレオ", "#FF99BB"),
     ("00035", "gbp-035", "chu2", "ras", "珠手知由", "チュチュ", "#00BBFF"),
+    # MyGO!!!!! (36-40)
     ("00036", "gbp-036", "tomori", "mygo", "高松灯", "高松 燈", "#77BBDD"),
     ("00037", "gbp-037", "anon", "mygo", "千早爱音", "千早 愛音", "#FF8899"),
     ("00038", "gbp-038", "raana", "mygo", "要乐奈", "要 楽奈", "#77DD77"),
@@ -539,11 +547,23 @@ def render_layers(world, slots, atts, regions, sheet: Image.Image, expr: str, sl
     return canvas.crop(crop_box).resize((448, 556), Image.Resampling.LANCZOS)
 
 
+BAND_TEMPLATE_SUFFIX = {
+    "morfonica": "u000_templete_morfonica",
+    "ras": "u000_templete_ras",
+    "mygo": "u000_templete_mygo",
+}
+
+
 def build_character(world, slots, atts, char_row, out_dir: Path, variant: str = "1024", asset_version: str = "1.0.0"):
     bestdori_id, char_id, slug, band_id, name_zh, name_ja, color = char_row
+    tmpl = BAND_TEMPLATE_SUFFIX.get(band_id, "u000_templete")
     prefix = f"assets-star-forassetbundle-startapp-sdchara-builddata-{bestdori_id}_{variant}"
-    atlas_txt = fetch_bytes(f"{BESTDORI_BASE}/builddata_rip/{prefix}-u000_templete.atlas.txt").decode("utf-8")
-    atlas_png = fetch_bytes(f"{BESTDORI_BASE}/builddata_rip/{prefix}-u000_templete.png")
+    atlas_url = f"{BESTDORI_BASE}/builddata_rip/{prefix}-{tmpl}.atlas.txt"
+    png_url = f"{BESTDORI_BASE}/builddata_rip/{prefix}-{tmpl}.png"
+    atlas_txt = fetch_bytes(atlas_url).decode("utf-8")
+    atlas_png = fetch_bytes(png_url)
+    if not atlas_png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError(f"Invalid PNG payload for {char_id} ({bestdori_id}) from {png_url}")
     regions = parse_atlas(atlas_txt)
     sheet = Image.open(BytesIO(atlas_png)).convert("RGBA")
 

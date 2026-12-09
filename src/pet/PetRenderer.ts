@@ -10,6 +10,11 @@ interface LoadedImages {
   headIdleTop: HTMLImageElement;
 }
 
+interface CharacterSlot {
+  meta: CharacterMeta;
+  images: LoadedImages;
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -20,10 +25,58 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+async function loadCharacterImages(urls: CharacterLayerUrls): Promise<LoadedImages> {
+  const [
+    headBack,
+    torso,
+    headIdle,
+    headBlink,
+    headHappy,
+    headAngry,
+    headBoop,
+    headDizzy,
+    headSleep,
+    headIdleBase,
+    headIdleEyes,
+    headIdleTop,
+  ] = await Promise.all([
+    loadImage(urls.headBack),
+    loadImage(urls.torso),
+    loadImage(urls.headIdle),
+    loadImage(urls.headBlink),
+    loadImage(urls.headHappy),
+    loadImage(urls.headAngry),
+    loadImage(urls.headBoop),
+    loadImage(urls.headDizzy),
+    loadImage(urls.headSleep),
+    loadImage(urls.headIdleBase),
+    loadImage(urls.headIdleEyes),
+    loadImage(urls.headIdleTop),
+  ]);
+
+  return {
+    headBack,
+    torso,
+    heads: {
+      idle: headIdle,
+      blink: headBlink,
+      happy: headHappy,
+      angry: headAngry,
+      boop: headBoop,
+      dizzy: headDizzy,
+      sleep: headSleep,
+    },
+    headIdleBase,
+    headIdleEyes,
+    headIdleTop,
+  };
+}
+
 export class PetRenderer {
   private ctx: CanvasRenderingContext2D;
-  private meta: CharacterMeta | null = null;
-  private images: LoadedImages | null = null;
+  private primarySlot: CharacterSlot | null = null;
+  private partnerSlot: CharacterSlot | null = null;
+  private dualMode = false;
   private showKeyboard = true;
 
   private readonly SPRITE_W = 448;
@@ -39,57 +92,26 @@ export class PetRenderer {
     this.showKeyboard = show;
   }
 
-  public async loadCharacter(meta: CharacterMeta, urls: CharacterLayerUrls) {
-    const [
-      headBack,
-      torso,
-      headIdle,
-      headBlink,
-      headHappy,
-      headAngry,
-      headBoop,
-      headDizzy,
-      headSleep,
-      headIdleBase,
-      headIdleEyes,
-      headIdleTop,
-    ] = await Promise.all([
-      loadImage(urls.headBack),
-      loadImage(urls.torso),
-      loadImage(urls.headIdle),
-      loadImage(urls.headBlink),
-      loadImage(urls.headHappy),
-      loadImage(urls.headAngry),
-      loadImage(urls.headBoop),
-      loadImage(urls.headDizzy),
-      loadImage(urls.headSleep),
-      loadImage(urls.headIdleBase),
-      loadImage(urls.headIdleEyes),
-      loadImage(urls.headIdleTop),
-    ]);
-
-    this.meta = meta;
-    this.images = {
-      headBack,
-      torso,
-      heads: {
-        idle: headIdle,
-        blink: headBlink,
-        happy: headHappy,
-        angry: headAngry,
-        boop: headBoop,
-        dizzy: headDizzy,
-        sleep: headSleep,
-      },
-      headIdleBase,
-      headIdleEyes,
-      headIdleTop,
-    };
+  public setDualMode(enabled: boolean) {
+    this.dualMode = enabled;
   }
 
-  public render(state: PetStateSnapshot, now: number) {
+  public async loadCharacter(meta: CharacterMeta, urls: CharacterLayerUrls, slot: "primary" | "partner" = "primary") {
+    const images = await loadCharacterImages(urls);
+    if (slot === "partner") {
+      this.partnerSlot = { meta, images };
+    } else {
+      this.primarySlot = { meta, images };
+    }
+  }
+
+  public render(
+    primaryState: PetStateSnapshot,
+    now: number,
+    partnerState?: PetStateSnapshot | null,
+  ) {
     const dpr = window.devicePixelRatio || 1;
-    const cssW = this.canvas.clientWidth || 320;
+    const cssW = this.canvas.clientWidth || 300;
     const cssH = this.canvas.clientHeight || 360;
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
@@ -103,34 +125,44 @@ export class PetRenderer {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    if (!this.images || !this.meta) {
-      ctx.restore();
-      return;
+    if (this.dualMode && this.primarySlot && this.partnerSlot && partnerState) {
+      const halfW = cssW * 0.5;
+      this.renderSlot(ctx, this.primarySlot, primaryState, now, 0, halfW, cssH);
+      this.renderSlot(ctx, this.partnerSlot, partnerState, now, halfW, halfW, cssH);
+    } else if (this.primarySlot) {
+      this.renderSlot(ctx, this.primarySlot, primaryState, now, 0, cssW, cssH);
     }
 
-    const drawH = cssH * 0.88;
+    ctx.restore();
+  }
+
+  private renderSlot(
+    ctx: CanvasRenderingContext2D,
+    slot: CharacterSlot,
+    state: PetStateSnapshot,
+    now: number,
+    regionX: number,
+    regionW: number,
+    regionH: number,
+  ) {
+    const { meta, images } = slot;
+    const drawH = regionH * 0.86;
     const drawW = drawH * (this.SPRITE_W / this.SPRITE_H);
-    const drawX = (cssW - drawW) * 0.5;
-    const drawY = cssH * 0.04;
+    const drawX = regionX + (regionW - drawW) * 0.5;
+    const drawY = regionH * 0.06;
 
     const breathY = Math.sin(state.breathPhase) * 1.6;
-    const [pivotNx, pivotNy] = this.meta.neckPivot;
+    const [pivotNx, pivotNy] = meta.neckPivot;
     const pivotX = drawX + drawW * pivotNx;
     const pivotY = drawY + drawH * pivotNy + breathY;
 
     ctx.save();
     ctx.translate(pivotX, pivotY + state.headOffsetY);
     ctx.rotate(state.headAngleRad);
-    ctx.drawImage(
-      this.images.headBack,
-      drawX - pivotX,
-      drawY + breathY - pivotY,
-      drawW,
-      drawH,
-    );
+    ctx.drawImage(images.headBack, drawX - pivotX, drawY + breathY - pivotY, drawW, drawH);
     ctx.restore();
 
-    ctx.drawImage(this.images.torso, drawX, drawY + breathY, drawW, drawH);
+    ctx.drawImage(images.torso, drawX, drawY + breathY, drawW, drawH);
 
     ctx.save();
     ctx.translate(pivotX, pivotY + state.headOffsetY);
@@ -139,52 +171,41 @@ export class PetRenderer {
     const relY = drawY + breathY - pivotY;
 
     if (state.expression === "idle") {
-      ctx.drawImage(this.images.headIdleBase, relX, relY, drawW, drawH);
+      ctx.drawImage(images.headIdleBase, relX, relY, drawW, drawH);
       const maxEyeShiftX = drawW * 0.015;
       const maxEyeShiftY = drawH * 0.011;
       ctx.drawImage(
-        this.images.headIdleEyes,
+        images.headIdleEyes,
         relX + state.eyeGazeX * maxEyeShiftX,
         relY + state.eyeGazeY * maxEyeShiftY,
         drawW,
         drawH,
       );
-      ctx.drawImage(this.images.headIdleTop, relX, relY, drawW, drawH);
+      ctx.drawImage(images.headIdleTop, relX, relY, drawW, drawH);
     } else {
-      ctx.drawImage(this.images.heads[state.expression], relX, relY, drawW, drawH);
+      ctx.drawImage(images.heads[state.expression], relX, relY, drawW, drawH);
     }
     ctx.restore();
 
     if (this.showKeyboard) {
-      this.drawMiniDesk(ctx, drawX, drawY, drawW, drawH, state);
+      this.drawMiniDesk(ctx, meta, drawX, drawY, drawW, drawH, state);
     }
 
-    this.drawTypingArms(ctx, drawX, drawY + breathY, drawW, drawH, state);
+    this.drawTypingArms(ctx, meta, drawX, drawY + breathY, drawW, drawH, state);
 
-    const [bandTop, bandBottom] = this.meta.shoulderOverlayBand;
-    const srcY = Math.round(this.images.torso.height * bandTop);
-    const srcH = Math.round(this.images.torso.height * (bandBottom - bandTop));
+    const [bandTop, bandBottom] = meta.shoulderOverlayBand;
+    const srcY = Math.round(images.torso.height * bandTop);
+    const srcH = Math.round(images.torso.height * (bandBottom - bandTop));
     const dstY = drawY + breathY + drawH * bandTop;
     const dstH = drawH * (bandBottom - bandTop);
-    ctx.drawImage(
-      this.images.torso,
-      0,
-      srcY,
-      this.images.torso.width,
-      srcH,
-      drawX,
-      dstY,
-      drawW,
-      dstH,
-    );
+    ctx.drawImage(images.torso, 0, srcY, images.torso.width, srcH, drawX, dstY, drawW, dstH);
 
-    this.drawParticles(ctx, drawX, drawY, drawW, drawH, state, now);
-
-    ctx.restore();
+    this.drawParticles(ctx, meta, drawX, drawY, drawW, drawH, state, now);
   }
 
   private drawMiniDesk(
     ctx: CanvasRenderingContext2D,
+    meta: CharacterMeta,
     drawX: number,
     drawY: number,
     drawW: number,
@@ -215,13 +236,12 @@ export class PetRenderer {
     const gap = 3.5;
     const keyW = (kbW - padX * 2 - gap * (cols - 1)) / cols;
     const keyH = (kbH - padY * 2 - gap * (rows - 1)) / rows;
-    const accent = this.meta?.color ?? "#55DDEE";
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const isLeft = c < 4;
         const active = isLeft ? state.leftArmPress > 0.35 : state.rightArmPress > 0.35;
-        ctx.fillStyle = active && (c === 1 || c === 2 || c === 5 || c === 6) ? accent : "#E4E8F0";
+        ctx.fillStyle = active && (c === 1 || c === 2 || c === 5 || c === 6) ? meta.color : "#E4E8F0";
         this.roundRect(
           ctx,
           kbX + padX + c * (keyW + gap),
@@ -238,16 +258,16 @@ export class PetRenderer {
 
   private drawTypingArms(
     ctx: CanvasRenderingContext2D,
+    meta: CharacterMeta,
     drawX: number,
     drawY: number,
     drawW: number,
     drawH: number,
     state: PetStateSnapshot,
   ) {
-    if (!this.meta) return;
     const outline = "#5B4A4A";
-    const skin = this.meta.skinColor;
-    const sleeve = this.meta.sleeveColor;
+    const skin = meta.skinColor;
+    const sleeve = meta.sleeveColor;
 
     const lShoulderX = drawX + drawW * 0.415;
     const lShoulderY = drawY + drawH * 0.79;
@@ -312,6 +332,7 @@ export class PetRenderer {
 
   private drawParticles(
     ctx: CanvasRenderingContext2D,
+    meta: CharacterMeta,
     drawX: number,
     drawY: number,
     drawW: number,
@@ -319,9 +340,44 @@ export class PetRenderer {
     state: PetStateSnapshot,
     now: number,
   ) {
-    if (!state.activeEmotion || !this.meta) return;
-
     ctx.save();
+
+    if (state.musicLevel > 0.12 && !state.sleeping) {
+      const notes = ["♪", "♫"];
+      for (let i = 0; i < 2; i++) {
+        const p = ((now * 0.00085) + i * 0.5) % 1;
+        const x = drawX + drawW * (i === 0 ? 0.16 : 0.84) + Math.sin(p * Math.PI * 2) * 7;
+        const y = drawY + drawH * (0.36 - p * 0.24);
+        ctx.globalAlpha = Math.sin(p * Math.PI) * Math.min(1, state.musicLevel * 1.4);
+        ctx.fillStyle = meta.color;
+        ctx.font = `700 ${Math.round(14 + state.musicLevel * 5)}px system-ui, sans-serif`;
+        ctx.fillText(notes[i], x, y);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (state.confettiActive) {
+      const colors = [meta.color, "#FFD43B", "#FF6B9D", "#74C0FC"];
+      for (let i = 0; i < 6; i++) {
+        const p = ((now * 0.00055) + i * 0.17) % 1;
+        const x = drawX + drawW * (0.14 + (i / 5) * 0.72) + Math.sin(p * 6 + i) * 8;
+        const y = drawY + drawH * (0.04 + p * 0.34);
+        ctx.globalAlpha = Math.sin(p * Math.PI) * 0.85;
+        ctx.fillStyle = colors[i % colors.length];
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(p * Math.PI * 3 + i);
+        ctx.fillRect(-3.5, -2, 7, 4);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (!state.activeEmotion) {
+      ctx.restore();
+      return;
+    }
+
     if (state.activeEmotion === "love") {
       const hearts = [
         { ox: 0.24, phase: 0 },
@@ -334,7 +390,7 @@ export class PetRenderer {
         const y = drawY + drawH * (0.34 - p * 0.26);
         const alpha = Math.sin(p * Math.PI);
         ctx.globalAlpha = Math.max(0, alpha);
-        this.drawHeart(ctx, x, y, 9 + p * 4, h.phase === 0.25 ? this.meta.color : "#FF6B9D");
+        this.drawHeart(ctx, x, y, 9 + p * 4, h.phase === 0.25 ? meta.color : "#FF6B9D");
       }
     } else if (state.activeEmotion === "dizzy") {
       const cx = drawX + drawW * 0.51;
@@ -368,11 +424,12 @@ export class PetRenderer {
         const x = drawX + drawW * (0.72 + p * 0.14);
         const y = drawY + drawH * (0.30 - p * 0.20);
         ctx.globalAlpha = Math.sin(p * Math.PI) * 0.85;
-        ctx.fillStyle = this.meta.color;
+        ctx.fillStyle = meta.color;
         ctx.font = `700 ${Math.round(12 + p * 8)}px system-ui, sans-serif`;
         ctx.fillText("Z", x, y);
       }
     }
+
     ctx.restore();
   }
 

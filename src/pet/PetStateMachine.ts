@@ -13,6 +13,9 @@ export interface PetStateSnapshot {
   rightArmPress: number;
   mousePress: number;
   sleeping: boolean;
+  musicLevel: number;
+  confettiActive: boolean;
+  birthdayMode: boolean;
 }
 
 const EMOTION_DURATIONS_MS: Record<EmotionAction, number> = {
@@ -30,6 +33,7 @@ export class PetStateMachine {
   private lastActivityAt = performance.now();
   private sleepTimeoutMs = 300_000;
   private eyeTrackingEnabled = true;
+  private musicSyncEnabled = true;
 
   private nextBlinkAt = performance.now() + 3200;
   private blinkUntil = 0;
@@ -48,6 +52,12 @@ export class PetStateMachine {
   private leftTapPulseUntil = 0;
   private rightTapPulseUntil = 0;
 
+  private targetMusicLevel = 0;
+  private musicLevel = 0;
+  private lastBeatAt = 0;
+  private confettiUntil = 0;
+  private birthdayMode = false;
+
   private pokeTimestamps: number[] = [];
   private petStrokeAccum = 0;
   private lastHeadMoveX = 0;
@@ -55,20 +65,45 @@ export class PetStateMachine {
   private typingCombo = 0;
   private lastTypingAt = 0;
 
-  public configure(opts: { sleepTimeoutSec: number; eyeTracking: boolean }) {
+  public onEmotionChange?: (emotion: EmotionAction) => void;
+
+  public configure(opts: {
+    sleepTimeoutSec: number;
+    eyeTracking: boolean;
+    musicSync?: boolean;
+    birthdayMode?: boolean;
+  }) {
     this.sleepTimeoutMs = opts.sleepTimeoutSec > 0 ? opts.sleepTimeoutSec * 1000 : 0;
     this.eyeTrackingEnabled = opts.eyeTracking;
+    if (opts.musicSync !== undefined) this.musicSyncEnabled = opts.musicSync;
+    if (opts.birthdayMode !== undefined) this.birthdayMode = opts.birthdayMode;
     if (this.sleepTimeoutMs === 0 && this.activeEmotion === "sleep") {
       this.activeEmotion = null;
     }
   }
 
-  public triggerEmotion(emotion: EmotionAction) {
+  public triggerCelebration(durationMs = 3600) {
+    this.confettiUntil = performance.now() + durationMs;
+    this.triggerEmotion("happy");
+  }
+
+  public onBeat(level: number, beat: boolean) {
+    if (!this.musicSyncEnabled) return;
+    this.targetMusicLevel = Math.max(0, Math.min(1, level));
+    if (beat) {
+      this.lastBeatAt = performance.now();
+    }
+  }
+
+  public triggerEmotion(emotion: EmotionAction, emitCallback = true) {
     const now = performance.now();
     this.activeEmotion = emotion;
     this.emotionStartedAt = now;
     if (emotion !== "sleep") {
       this.lastActivityAt = now;
+    }
+    if (emitCallback && this.onEmotionChange) {
+      this.onEmotionChange(emotion);
     }
   }
 
@@ -198,8 +233,7 @@ export class PetStateMachine {
       this.sleepTimeoutMs > 0 &&
       now - this.lastActivityAt >= this.sleepTimeoutMs
     ) {
-      this.activeEmotion = "sleep";
-      this.emotionStartedAt = now;
+      this.triggerEmotion("sleep");
     }
 
     if (now >= this.nextBlinkAt) {
@@ -221,11 +255,22 @@ export class PetStateMachine {
     this.rightArmPress += (rightTarget - this.rightArmPress) * armLerp;
     this.mousePress += (mouseTarget - this.mousePress) * armLerp;
 
+    if (now - this.lastBeatAt > 600) {
+      this.targetMusicLevel *= Math.max(0, 1 - dtSec * 4);
+    }
+    const musicLerp = Math.min(1, dtSec * 16);
+    this.musicLevel += (this.targetMusicLevel - this.musicLevel) * musicLerp;
+
     const breathPhase = (now * 0.0022) % (Math.PI * 2);
     let expression: ExpressionId = "idle";
     let headAngleRad = Math.sin(breathPhase * 0.5) * 0.014;
     let headOffsetY = 0;
     let emotionProgress = 0;
+
+    if (this.musicSyncEnabled && this.musicLevel > 0.08 && this.activeEmotion !== "sleep") {
+      headAngleRad += Math.sin(now * 0.007) * 0.055 * this.musicLevel;
+      headOffsetY += this.musicLevel * 4.2;
+    }
 
     if (this.activeEmotion) {
       const elapsed = now - this.emotionStartedAt;
@@ -277,6 +322,9 @@ export class PetStateMachine {
       rightArmPress: this.rightArmPress,
       mousePress: this.mousePress,
       sleeping: this.activeEmotion === "sleep",
+      musicLevel: this.musicSyncEnabled ? this.musicLevel : 0,
+      confettiActive: now < this.confettiUntil || this.birthdayMode,
+      birthdayMode: this.birthdayMode,
     };
   }
 }
