@@ -1,0 +1,212 @@
+name: Release App CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow & generate bundled starter assets
+        run: |
+          pip install pillow
+          python3 pipeline/build_assets.py --chars 00017 00022 --bundled
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install frontend dependencies & build
+        run: npm install && npm run build
+
+  auto_tag:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.tag.outputs.should_release }}
+      version: ${{ steps.tag.outputs.version }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculate next version & create annotated tag
+        id: tag
+        shell: bash
+        run: |
+          LAST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+          if [ -z "$LAST_TAG" ]; then
+            BASE_TAG="v0.0.0"
+            COMMITS=$(git log --pretty=format:"%s%n%b---END---")
+            SUBJECTS=$(git log --pretty=format:"%s")
+          else
+            BASE_TAG="$LAST_TAG"
+            COMMITS=$(git log "${LAST_TAG}..HEAD" --pretty=format:"%s%n%b---END---")
+            SUBJECTS=$(git log "${LAST_TAG}..HEAD" --pretty=format:"%s")
+          fi
+
+          if [ -z "$SUBJECTS" ]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BUMP=""
+          if echo "$COMMITS" | grep -Eq '(BREAKING CHANGE:|^[a-zA-Z0-9_-]+(\(.+\))?!:)'; then
+            BUMP="major"
+          elif echo "$SUBJECTS" | grep -Eq '^feat(\(.+\))?:'; then
+            BUMP="minor"
+          elif echo "$SUBJECTS" | grep -Eq '^(fix|perf)(\(.+\))?:'; then
+            BUMP="patch"
+          fi
+
+          if [ -z "$BUMP" ]; then
+            echo "No releasable commits since ${BASE_TAG}. Skipping release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          VER="${BASE_TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+          if [ "$BUMP" = "major" ]; then
+            MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0
+          elif [ "$BUMP" = "minor" ]; then
+            MINOR=$((MINOR + 1)); PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          NEXT="${MAJOR}.${MINOR}.${PATCH}"
+          NEW_TAG="v${NEXT}"
+
+          NOTES_FILE=$(mktemp)
+          {
+            echo "BandoriDesk ${NEW_TAG}"
+            echo ""
+            FEAT_LIST=$(echo "$SUBJECTS" | grep -E '^feat(\(.+\))?:' || true)
+            FIX_LIST=$(echo "$SUBJECTS" | grep -E '^(fix|perf)(\(.+\))?:' || true)
+            if [ -n "$FEAT_LIST" ]; then
+              echo "### Features"
+              echo "$FEAT_LIST" | sed 's/^/- /'
+              echo ""
+            fi
+            if [ -n "$FIX_LIST" ]; then
+              echo "### Fixes & Performance"
+              echo "$FIX_LIST" | sed 's/^/- /'
+              echo ""
+            fi
+          } > "$NOTES_FILE"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEW_TAG" -F "$NOTES_FILE"
+          git push origin "$NEW_TAG"
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "version=${NEXT}" >> "$GITHUB_OUTPUT"
+          echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Created and pushed tag ${NEW_TAG}"
+
+  release:
+    needs: [verify, auto_tag]
+    if: >-
+      always() &&
+      needs.verify.result == 'success' &&
+      (
+        needs.auto_tag.outputs.should_release == 'true' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.auto_tag.outputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve release version & notes
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ needs.auto_tag.outputs.tag }}" ]; then
+            TAG="${{ needs.auto_tag.outputs.tag }}"
+            VERSION="${{ needs.auto_tag.outputs.version }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#v}"
+          else
+            TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+            if [ -z "$TAG" ]; then
+              TAG="v0.1.0"
+            fi
+            VERSION="${TAG#v}"
+          fi
+
+          git tag -l --format='%(contents)' "$TAG" > release_notes.md || true
+          if [ ! -s release_notes.md ]; then
+            echo "BandoriDesk ${TAG} Windows 安装包。" > release_notes.md
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Sync version across manifests
+        run: python pipeline/sync_version.py ${{ steps.meta.outputs.version }}
+
+      - name: Install Pillow & generate bundled starter assets + icons
+        run: |
+          pip install pillow
+          python pipeline/build_assets.py --chars 00017 00022 --bundled
+          python pipeline/generate_icons.py
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build Tauri Windows Installer & Publish Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: "BandoriDesk ${{ steps.meta.outputs.tag }}"
+          releaseBodyPath: release_notes.md
+          releaseDraft: false
+          prerelease: false
