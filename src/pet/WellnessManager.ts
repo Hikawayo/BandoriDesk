@@ -47,6 +47,10 @@ export class WellnessManager {
     }
   }
 
+  public recordCursorActivity() {
+    this.lastActivityMs = Date.now();
+  }
+
   public togglePomodoro(): boolean {
     if (this.pomodoroRemainingSec !== null) {
       this.pomodoroRemainingSec = null;
