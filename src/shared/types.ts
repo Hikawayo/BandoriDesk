@@ -87,11 +87,17 @@ export interface RemoteCatalog {
   characters: CatalogCharacterEntry[];
 }
 
+export type KeyboardLayoutId = "65" | "98" | "108";
+export type KeyboardOrientation = "cat" | "viewer";
+
 export interface InstalledCharacterInfo {
   id: string;
   costumeId: string;
   version: string;
   localDir: string;
+  neckPivot?: [number, number] | null;
+  shoulderOverlayBand?: [number, number] | null;
+  hasVoiceDir?: boolean;
 }
 
 export interface AppSettings {
@@ -104,6 +110,10 @@ export interface AppSettings {
   clickThrough: boolean;
   autoStart: boolean;
   showKeyboard: boolean;
+  keyboardLayout: KeyboardLayoutId;
+  keyboardOrientation: KeyboardOrientation;
+  showMouse: boolean;
+  showKeyBubbles: boolean;
   eyeTracking: boolean;
   sleepTimeoutSec: number;
   musicSync: boolean;
@@ -114,8 +124,8 @@ export interface AppSettings {
   pomodoroMinutes: number;
   catalogUrl: string;
   mirrorPrefix: string;
-  windowX?: number;
-  windowY?: number;
+  windowX?: number | null;
+  windowY?: number | null;
 }
 
 export interface AppUpdateInfo {
@@ -130,6 +140,8 @@ export interface AppUpdateInfo {
 export interface GlobalInputEvent {
   kind: "key_down" | "key_up" | "mouse_down" | "mouse_up";
   side: "left" | "right";
+  keyId?: string | null;
+  button?: "left" | "right" | "middle" | null;
 }
 
 export interface CursorMoveEvent {
@@ -163,6 +175,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   clickThrough: false,
   autoStart: false,
   showKeyboard: true,
+  keyboardLayout: "65",
+  keyboardOrientation: "cat",
+  showMouse: true,
+  showKeyBubbles: true,
   eyeTracking: true,
   sleepTimeoutSec: 300,
   musicSync: true,
@@ -173,4 +189,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pomodoroMinutes: 25,
   catalogUrl: DEFAULT_CATALOG_URL,
   mirrorPrefix: "",
+  windowX: null,
+  windowY: null,
 };

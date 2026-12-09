@@ -4,17 +4,24 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, WebviewUrl,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const DEFAULT_CATALOG_URL: &str =
     "https://github.com/Hikawayo/BandoriDesk/releases/download/assets-v1/catalog.json";
 const RELEASES_API_URL: &str =
     "https://api.github.com/repos/Hikawayo/BandoriDesk/releases/latest";
+
+static SETTINGS_CREATING: AtomicBool = AtomicBool::new(false);
+static MUSIC_SYNC_ENABLED: AtomicBool = AtomicBool::new(true);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -28,6 +35,10 @@ pub struct AppSettings {
     pub click_through: bool,
     pub auto_start: bool,
     pub show_keyboard: bool,
+    pub keyboard_layout: String,
+    pub keyboard_orientation: String,
+    pub show_mouse: bool,
+    pub show_key_bubbles: bool,
     pub eye_tracking: bool,
     pub sleep_timeout_sec: u64,
     pub music_sync: bool,
@@ -38,6 +49,8 @@ pub struct AppSettings {
     pub pomodoro_minutes: u64,
     pub catalog_url: String,
     pub mirror_prefix: String,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
 }
 
 impl Default for AppSettings {
@@ -52,6 +65,10 @@ impl Default for AppSettings {
             click_through: false,
             auto_start: false,
             show_keyboard: true,
+            keyboard_layout: "65".to_string(),
+            keyboard_orientation: "cat".to_string(),
+            show_mouse: true,
+            show_key_bubbles: true,
             eye_tracking: true,
             sleep_timeout_sec: 300,
             music_sync: true,
@@ -62,6 +79,8 @@ impl Default for AppSettings {
             pomodoro_minutes: 25,
             catalog_url: DEFAULT_CATALOG_URL.to_string(),
             mirror_prefix: String::new(),
+            window_x: None,
+            window_y: None,
         }
     }
 }
@@ -102,6 +121,12 @@ pub struct InstalledCharacterInfo {
     pub costume_id: String,
     pub version: String,
     pub local_dir: String,
+    #[serde(default)]
+    pub neck_pivot: Option<[f64; 2]>,
+    #[serde(default)]
+    pub shoulder_overlay_band: Option<[f64; 2]>,
+    #[serde(default)]
+    pub has_voice_dir: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +135,10 @@ struct LocalManifest {
     id: String,
     costume_id: String,
     version: String,
+    #[serde(default)]
+    neck_pivot: Option<[f64; 2]>,
+    #[serde(default)]
+    shoulder_overlay_band: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,9 +153,14 @@ pub struct AppUpdateInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct GlobalInputEvent {
     kind: &'static str,
     side: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_id: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    button: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +176,13 @@ struct BeatEvent {
 }
 
 struct SettingsState(Mutex<AppSettings>);
+
+struct ResetFlag(&'static AtomicBool);
+impl Drop for ResetFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -170,21 +211,63 @@ fn load_settings_from_disk(app: &AppHandle) -> AppSettings {
     AppSettings::default()
 }
 
-fn apply_window_settings(app: &AppHandle, s: &AppSettings) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_always_on_top(s.always_on_top);
-        let _ = win.set_ignore_cursor_events(s.click_through);
-        let scale = s.scale.clamp(0.5, 2.0);
-        let base_w = if s.dual_mode { 560.0 } else { 300.0 };
-        let w = (base_w * scale).round();
-        let h = (360.0 * scale).round();
-        let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
-    }
-    let autostart = app.autolaunch();
-    if s.auto_start {
-        let _ = autostart.enable();
+fn write_settings_to_disk(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let path = settings_path(app)?;
+    let raw = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+fn compute_window_logical_size(s: &AppSettings) -> (f64, f64) {
+    let scale = s.scale.clamp(0.5, 2.0);
+    let (base_w, base_h) = if s.dual_mode {
+        (720.0, 440.0)
     } else {
-        let _ = autostart.disable();
+        match s.keyboard_layout.as_str() {
+            "108" => (540.0, 460.0),
+            "98" => (480.0, 450.0),
+            _ => (420.0, 440.0),
+        }
+    };
+    ((base_w * scale).round(), (base_h * scale).round())
+}
+
+fn apply_window_settings(app: &AppHandle, prev: Option<&AppSettings>, next: &AppSettings) {
+    MUSIC_SYNC_ENABLED.store(next.music_sync, Ordering::Relaxed);
+
+    if let Some(win) = app.get_webview_window("main") {
+        let should_apply_top = prev.map_or(true, |p| p.always_on_top != next.always_on_top);
+        if should_apply_top {
+            let _ = win.set_always_on_top(next.always_on_top);
+        }
+
+        let should_apply_click = prev.map_or(true, |p| p.click_through != next.click_through);
+        if should_apply_click {
+            let _ = win.set_ignore_cursor_events(next.click_through);
+        }
+
+        let next_size = compute_window_logical_size(next);
+        let prev_size = prev.map(compute_window_logical_size);
+        if prev_size != Some(next_size) {
+            let _ = win.set_size(Size::Logical(LogicalSize::new(next_size.0, next_size.1)));
+        }
+
+        if prev.is_none() {
+            if let (Some(x), Some(y)) = (next.window_x, next.window_y) {
+                if (-4000..=12000).contains(&x) && (-2000..=8000).contains(&y) {
+                    let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+                }
+            }
+        }
+    }
+
+    let should_apply_autostart = prev.map_or(true, |p| p.auto_start != next.auto_start);
+    if should_apply_autostart {
+        let autostart = app.autolaunch();
+        if next.auto_start {
+            let _ = autostart.enable();
+        } else {
+            let _ = autostart.disable();
+        }
     }
 }
 
@@ -200,6 +283,22 @@ fn apply_mirror(url: &str, mirror_prefix: &str) -> String {
     }
 }
 
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let clean = raw.trim().trim_start_matches('v').split('-').next()?;
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_semver(latest), parse_semver(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => latest != current,
+    }
+}
+
 #[tauri::command]
 fn get_settings(state: tauri::State<SettingsState>) -> AppSettings {
     state.0.lock().unwrap().clone()
@@ -211,16 +310,43 @@ fn save_settings(
     state: tauri::State<SettingsState>,
     settings: AppSettings,
 ) -> Result<(), String> {
-    {
+    let prev = {
         let mut guard = state.0.lock().unwrap();
-        *guard = settings.clone();
-    }
-    let path = settings_path(&app)?;
-    let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(path, raw).map_err(|e| e.to_string())?;
-    apply_window_settings(&app, &settings);
-    let _ = app.emit("bandori:settings-updated", &settings);
+        let old = guard.clone();
+        // Preserve stored window position if frontend didn't include it
+        let mut merged = settings;
+        if merged.window_x.is_none() {
+            merged.window_x = old.window_x;
+        }
+        if merged.window_y.is_none() {
+            merged.window_y = old.window_y;
+        }
+        *guard = merged.clone();
+        (old, merged)
+    };
+    write_settings_to_disk(&app, &prev.1)?;
+    apply_window_settings(&app, Some(&prev.0), &prev.1);
+    let _ = app.emit("bandori:settings-updated", &prev.1);
     Ok(())
+}
+
+#[tauri::command]
+fn save_window_position(
+    app: AppHandle,
+    state: tauri::State<SettingsState>,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let next = {
+        let mut guard = state.0.lock().unwrap();
+        if guard.window_x == Some(x) && guard.window_y == Some(y) {
+            return Ok(());
+        }
+        guard.window_x = Some(x);
+        guard.window_y = Some(y);
+        guard.clone()
+    };
+    write_settings_to_disk(&app, &next)
 }
 
 #[tauri::command]
@@ -241,21 +367,71 @@ fn trigger_action(app: AppHandle, action: String) -> Result<(), String> {
     Ok(())
 }
 
+/// IMPORTANT: Must be `async fn` so Tauri executes it off the Windows UI main thread.
+/// Calling `WebviewWindowBuilder::build()` inside a synchronous command or tray event
+/// handler deadlocks Windows WebView2 initialization and produces a permanent white screen.
 #[tauri::command]
-fn open_settings_window(app: AppHandle) -> Result<(), String> {
+async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(());
     }
+
+    if SETTINGS_CREATING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _reset = ResetFlag(&SETTINGS_CREATING);
+
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
     WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
         .title("BandoriDesk 设置与角色库")
-        .inner_size(880.0, 640.0)
+        .inner_size(900.0, 660.0)
         .min_inner_size(680.0, 480.0)
         .center()
         .resizable(true)
         .build()
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("仅支持打开 http/https 链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -278,11 +454,15 @@ fn get_installed_characters(app: AppHandle) -> Result<Vec<InstalledCharacterInfo
                 let manifest_path = costume_dir.join("manifest.json");
                 if let Ok(raw) = fs::read_to_string(&manifest_path) {
                     if let Ok(m) = serde_json::from_str::<LocalManifest>(&raw) {
+                        let has_voice_dir = costume_dir.join("voice").is_dir();
                         list.push(InstalledCharacterInfo {
                             id: m.id,
                             costume_id: m.costume_id,
                             version: m.version,
                             local_dir: costume_dir.to_string_lossy().to_string(),
+                            neck_pivot: m.neck_pivot,
+                            shoulder_overlay_band: m.shoulder_overlay_band,
+                            has_voice_dir,
                         });
                     }
                 }
@@ -349,25 +529,47 @@ async fn download_character_pack(
         }
     }
 
-    let target_dir = assets_root(&app)?.join(&entry.id).join(&entry.costume_id);
-    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+    let char_root = assets_root(&app)?.join(&entry.id);
+    fs::create_dir_all(&char_root).map_err(|e| e.to_string())?;
+    let stage_dir = char_root.join(format!(".{}.staging", entry.costume_id));
+    if stage_dir.exists() {
+        let _ = fs::remove_dir_all(&stage_dir);
+    }
+    fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
 
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(name) = file.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_owned())) else {
+        let Some(rel_path) = file.enclosed_name().map(|p| p.to_path_buf()) else {
             continue;
         };
-        let out_path = target_dir.join(name);
+        let out_path = stage_dir.join(&rel_path);
+        if file.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let mut out_file = fs::File::create(&out_path).map_err(|e| e.to_string())?;
         std::io::copy(&mut file, &mut out_file).map_err(|e| e.to_string())?;
     }
 
+    let target_dir = char_root.join(&entry.costume_id);
+    if target_dir.exists() {
+        let _ = fs::remove_dir_all(&target_dir);
+    }
+    fs::rename(&stage_dir, &target_dir).map_err(|e| e.to_string())?;
+
+    let has_voice_dir = target_dir.join("voice").is_dir();
     Ok(InstalledCharacterInfo {
         id: entry.id,
         costume_id: entry.costume_id,
         version: entry.version,
         local_dir: target_dir.to_string_lossy().to_string(),
+        neck_pivot: Some(entry.neck_pivot),
+        shoulder_overlay_band: Some(entry.shoulder_overlay_band),
+        has_voice_dir,
     })
 }
 
@@ -387,14 +589,7 @@ async fn check_app_update() -> Result<AppUpdateInfo, String> {
         .map_err(|e| e.to_string())?;
 
     if !resp.status().is_success() {
-        return Ok(AppUpdateInfo {
-            current_version: current.clone(),
-            latest_version: current,
-            has_update: false,
-            release_notes: String::new(),
-            release_url: "https://github.com/Hikawayo/BandoriDesk/releases".to_string(),
-            installer_url: None,
-        });
+        return Err(format!("检查更新失败（HTTP {}），请稍后重试", resp.status()));
     }
 
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -421,7 +616,7 @@ async fn check_app_update() -> Result<AppUpdateInfo, String> {
     });
 
     Ok(AppUpdateInfo {
-        has_update: tag != current,
+        has_update: is_newer_version(&tag, &current),
         current_version: current,
         latest_version: tag,
         release_notes: notes,
@@ -456,6 +651,10 @@ async fn download_and_install_update(
         .await
         .map_err(|e| e.to_string())?;
 
+    if bytes.len() < 1024 || &bytes[..2] != b"MZ" {
+        return Err("下载的安装包格式异常（可能被镜像源拦截），请检查镜像前缀后重试".to_string());
+    }
+
     let installer_path = std::env::temp_dir().join("BandoriDesk-Update-Setup.exe");
     fs::write(&installer_path, &bytes).map_err(|e| e.to_string())?;
 
@@ -467,73 +666,200 @@ async fn download_and_install_update(
     Ok(())
 }
 
-fn is_left_key(key: rdev::Key) -> bool {
-    matches!(
-        key,
-        rdev::Key::Escape
-            | rdev::Key::BackQuote
-            | rdev::Key::Num1
-            | rdev::Key::Num2
-            | rdev::Key::Num3
-            | rdev::Key::Num4
-            | rdev::Key::Num5
-            | rdev::Key::Tab
-            | rdev::Key::KeyQ
-            | rdev::Key::KeyW
-            | rdev::Key::KeyE
-            | rdev::Key::KeyR
-            | rdev::Key::KeyT
-            | rdev::Key::CapsLock
-            | rdev::Key::KeyA
-            | rdev::Key::KeyS
-            | rdev::Key::KeyD
-            | rdev::Key::KeyF
-            | rdev::Key::KeyG
-            | rdev::Key::ShiftLeft
-            | rdev::Key::KeyZ
-            | rdev::Key::KeyX
-            | rdev::Key::KeyC
-            | rdev::Key::KeyV
-            | rdev::Key::KeyB
-            | rdev::Key::ControlLeft
-            | rdev::Key::Alt
-    )
+/// Maps `rdev::Key` to canonical keycap ID and hand side (for visual key highlight only;
+/// no typed text or keystroke logs are ever stored or transmitted).
+fn map_rdev_key(key: rdev::Key) -> (Option<&'static str>, &'static str) {
+    use rdev::Key;
+    match key {
+        Key::Escape => (Some("esc"), "left"),
+        Key::F1 => (Some("f1"), "left"),
+        Key::F2 => (Some("f2"), "left"),
+        Key::F3 => (Some("f3"), "left"),
+        Key::F4 => (Some("f4"), "left"),
+        Key::F5 => (Some("f5"), "left"),
+        Key::F6 => (Some("f6"), "right"),
+        Key::F7 => (Some("f7"), "right"),
+        Key::F8 => (Some("f8"), "right"),
+        Key::F9 => (Some("f9"), "right"),
+        Key::F10 => (Some("f10"), "right"),
+        Key::F11 => (Some("f11"), "right"),
+        Key::F12 => (Some("f12"), "right"),
+        Key::PrintScreen => (Some("prt"), "right"),
+        Key::ScrollLock => (Some("scr"), "right"),
+        Key::Pause => (Some("pau"), "right"),
+
+        Key::BackQuote => (Some("grave"), "left"),
+        Key::Num1 => (Some("1"), "left"),
+        Key::Num2 => (Some("2"), "left"),
+        Key::Num3 => (Some("3"), "left"),
+        Key::Num4 => (Some("4"), "left"),
+        Key::Num5 => (Some("5"), "left"),
+        Key::Num6 => (Some("6"), "right"),
+        Key::Num7 => (Some("7"), "right"),
+        Key::Num8 => (Some("8"), "right"),
+        Key::Num9 => (Some("9"), "right"),
+        Key::Num0 => (Some("0"), "right"),
+        Key::Minus => (Some("minus"), "right"),
+        Key::Equal => (Some("equal"), "right"),
+        Key::Backspace => (Some("bs"), "right"),
+
+        Key::Tab => (Some("tab"), "left"),
+        Key::KeyQ => (Some("q"), "left"),
+        Key::KeyW => (Some("w"), "left"),
+        Key::KeyE => (Some("e"), "left"),
+        Key::KeyR => (Some("r"), "left"),
+        Key::KeyT => (Some("t"), "left"),
+        Key::KeyY => (Some("y"), "right"),
+        Key::KeyU => (Some("u"), "right"),
+        Key::KeyI => (Some("i"), "right"),
+        Key::KeyO => (Some("o"), "right"),
+        Key::KeyP => (Some("p"), "right"),
+        Key::LeftBracket => (Some("lb"), "right"),
+        Key::RightBracket => (Some("rb"), "right"),
+        Key::BackSlash => (Some("bslash"), "right"),
+
+        Key::CapsLock => (Some("caps"), "left"),
+        Key::KeyA => (Some("a"), "left"),
+        Key::KeyS => (Some("s"), "left"),
+        Key::KeyD => (Some("d"), "left"),
+        Key::KeyF => (Some("f"), "left"),
+        Key::KeyG => (Some("g"), "left"),
+        Key::KeyH => (Some("h"), "right"),
+        Key::KeyJ => (Some("j"), "right"),
+        Key::KeyK => (Some("k"), "right"),
+        Key::KeyL => (Some("l"), "right"),
+        Key::SemiColon => (Some("semi"), "right"),
+        Key::Quote => (Some("quote"), "right"),
+        Key::Return => (Some("enter"), "right"),
+
+        Key::ShiftLeft => (Some("lshift"), "left"),
+        Key::KeyZ => (Some("z"), "left"),
+        Key::KeyX => (Some("x"), "left"),
+        Key::KeyC => (Some("c"), "left"),
+        Key::KeyV => (Some("v"), "left"),
+        Key::KeyB => (Some("b"), "left"),
+        Key::KeyN => (Some("n"), "right"),
+        Key::KeyM => (Some("m"), "right"),
+        Key::Comma => (Some("comma"), "right"),
+        Key::Dot => (Some("dot"), "right"),
+        Key::Slash => (Some("slash"), "right"),
+        Key::ShiftRight => (Some("rshift"), "right"),
+
+        Key::ControlLeft => (Some("lctrl"), "left"),
+        Key::MetaLeft => (Some("lwin"), "left"),
+        Key::Alt => (Some("lalt"), "left"),
+        Key::Space => (Some("space"), "left"),
+        Key::AltGr => (Some("ralt"), "right"),
+        Key::MetaRight => (Some("rwin"), "right"),
+        Key::Function => (Some("fn"), "right"),
+        Key::ControlRight => (Some("rctrl"), "right"),
+
+        Key::Insert => (Some("ins"), "right"),
+        Key::Delete => (Some("del"), "right"),
+        Key::Home => (Some("home"), "right"),
+        Key::End => (Some("end"), "right"),
+        Key::PageUp => (Some("pgup"), "right"),
+        Key::PageDown => (Some("pgdn"), "right"),
+        Key::UpArrow => (Some("up"), "right"),
+        Key::DownArrow => (Some("down"), "right"),
+        Key::LeftArrow => (Some("left"), "right"),
+        Key::RightArrow => (Some("right"), "right"),
+
+        Key::NumLock => (Some("numlk"), "right"),
+        Key::KpDivide => (Some("np_div"), "right"),
+        Key::KpMultiply => (Some("np_mul"), "right"),
+        Key::KpMinus => (Some("np_sub"), "right"),
+        Key::KpPlus => (Some("np_add"), "right"),
+        Key::KpReturn => (Some("np_ent"), "right"),
+        Key::KpDelete => (Some("np_dot"), "right"),
+        Key::Kp0 => (Some("np_0"), "right"),
+        Key::Kp1 => (Some("np_1"), "right"),
+        Key::Kp2 => (Some("np_2"), "right"),
+        Key::Kp3 => (Some("np_3"), "right"),
+        Key::Kp4 => (Some("np_4"), "right"),
+        Key::Kp5 => (Some("np_5"), "right"),
+        Key::Kp6 => (Some("np_6"), "right"),
+        Key::Kp7 => (Some("np_7"), "right"),
+        Key::Kp8 => (Some("np_8"), "right"),
+        Key::Kp9 => (Some("np_9"), "right"),
+
+        _ => (None, "right"),
+    }
+}
+
+fn map_rdev_button(btn: rdev::Button) -> &'static str {
+    match btn {
+        rdev::Button::Left => "left",
+        rdev::Button::Right => "right",
+        rdev::Button::Middle => "middle",
+        _ => "left",
+    }
+}
+
+enum HookMsg {
+    Input(GlobalInputEvent),
+    Cursor(CursorMoveEvent),
 }
 
 fn spawn_global_input_listener(app: AppHandle) {
+    // Decouple OS low-level hook callback from Tauri IPC via a bounded non-blocking channel
+    // so Windows never drops the WH_KEYBOARD_LL / WH_MOUSE_LL hook under load.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<HookMsg>(256);
+
+    std::thread::spawn(move || {
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                HookMsg::Input(ev) => {
+                    let _ = app.emit_to("main", "bandori:input", ev);
+                }
+                HookMsg::Cursor(ev) => {
+                    let _ = app.emit_to("main", "bandori:cursor", ev);
+                }
+            }
+        }
+    });
+
     std::thread::spawn(move || {
         let mut last_cursor = Instant::now();
         let _ = rdev::listen(move |event| match event.event_type {
             rdev::EventType::KeyPress(key) => {
-                let side = if is_left_key(key) { "left" } else { "right" };
-                let _ = app.emit("bandori:input", GlobalInputEvent { kind: "key_down", side });
+                let (key_id, side) = map_rdev_key(key);
+                let _ = tx.try_send(HookMsg::Input(GlobalInputEvent {
+                    kind: "key_down",
+                    side,
+                    key_id,
+                    button: None,
+                }));
             }
             rdev::EventType::KeyRelease(key) => {
-                let side = if is_left_key(key) { "left" } else { "right" };
-                let _ = app.emit("bandori:input", GlobalInputEvent { kind: "key_up", side });
+                let (key_id, side) = map_rdev_key(key);
+                let _ = tx.try_send(HookMsg::Input(GlobalInputEvent {
+                    kind: "key_up",
+                    side,
+                    key_id,
+                    button: None,
+                }));
             }
-            rdev::EventType::ButtonPress(_) => {
-                let _ = app.emit(
-                    "bandori:input",
-                    GlobalInputEvent {
-                        kind: "mouse_down",
-                        side: "right",
-                    },
-                );
+            rdev::EventType::ButtonPress(btn) => {
+                let _ = tx.try_send(HookMsg::Input(GlobalInputEvent {
+                    kind: "mouse_down",
+                    side: "left",
+                    key_id: None,
+                    button: Some(map_rdev_button(btn)),
+                }));
             }
-            rdev::EventType::ButtonRelease(_) => {
-                let _ = app.emit(
-                    "bandori:input",
-                    GlobalInputEvent {
-                        kind: "mouse_up",
-                        side: "right",
-                    },
-                );
+            rdev::EventType::ButtonRelease(btn) => {
+                let _ = tx.try_send(HookMsg::Input(GlobalInputEvent {
+                    kind: "mouse_up",
+                    side: "left",
+                    key_id: None,
+                    button: Some(map_rdev_button(btn)),
+                }));
             }
             rdev::EventType::MouseMove { x, y } => {
                 if last_cursor.elapsed() >= Duration::from_millis(33) {
                     last_cursor = Instant::now();
-                    let _ = app.emit("bandori:cursor", CursorMoveEvent { x, y });
+                    let _ = tx.try_send(HookMsg::Cursor(CursorMoveEvent { x, y }));
                 }
             }
             _ => {}
@@ -544,38 +870,67 @@ fn spawn_global_input_listener(app: AppHandle) {
 #[cfg(target_os = "windows")]
 fn spawn_music_beat_listener(app: AppHandle) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::Arc;
 
-    std::thread::spawn(move || {
+    std::thread::spawn(move || loop {
+        if !MUSIC_SYNC_ENABLED.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        }
+
         let host = cpal::default_host();
         let Some(device) = host.default_output_device() else {
-            return;
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
         };
         let Ok(config) = device.default_output_config() else {
-            return;
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
         };
 
         let last_emit = Mutex::new(Instant::now());
         let avg_energy = Mutex::new(0.05_f32);
+        let was_active = AtomicBool::new(false);
+        let stream_broken = Arc::new(AtomicBool::new(false));
+        let broken_cb = stream_broken.clone();
         let app_clone = app.clone();
 
         let process_rms = move |rms: f32| {
+            if !MUSIC_SYNC_ENABLED.load(Ordering::Relaxed) {
+                return;
+            }
             let mut last = last_emit.lock().unwrap();
             if last.elapsed() < Duration::from_millis(50) {
                 return;
             }
             *last = Instant::now();
             if rms < 0.015 {
+                if was_active.swap(false, Ordering::Relaxed) {
+                    let _ = app_clone.emit_to(
+                        "main",
+                        "bandori:beat",
+                        BeatEvent {
+                            level: 0.0,
+                            beat: false,
+                        },
+                    );
+                }
                 return;
             }
+            was_active.store(true, Ordering::Relaxed);
             let mut avg = avg_energy.lock().unwrap();
             let beat = rms > *avg * 1.32 && rms > 0.04;
             *avg = *avg * 0.88 + rms * 0.12;
             let level = (rms * 4.2).clamp(0.0, 1.0);
-            let _ = app_clone.emit("bandori:beat", BeatEvent { level, beat });
+            let _ = app_clone.emit_to("main", "bandori:beat", BeatEvent { level, beat });
         };
 
         let sample_format = config.sample_format();
         let stream_config: cpal::StreamConfig = config.into();
+        let err_fn = move |_| {
+            broken_cb.store(true, Ordering::Release);
+        };
+
         let stream_result = match sample_format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &stream_config,
@@ -586,7 +941,7 @@ fn spawn_music_beat_listener(app: AppHandle) {
                     let sum: f32 = data.iter().map(|s| s * s).sum();
                     process_rms((sum / data.len() as f32).sqrt());
                 },
-                |_| {},
+                err_fn,
                 None,
             ),
             cpal::SampleFormat::I16 => device.build_input_stream(
@@ -604,19 +959,61 @@ fn spawn_music_beat_listener(app: AppHandle) {
                         .sum();
                     process_rms((sum / data.len() as f32).sqrt());
                 },
-                |_| {},
+                err_fn,
                 None,
             ),
-            _ => return,
+            cpal::SampleFormat::I32 => device.build_input_stream(
+                &stream_config,
+                move |data: &[i32], _| {
+                    if data.is_empty() {
+                        return;
+                    }
+                    let sum: f32 = data
+                        .iter()
+                        .map(|&s| {
+                            let f = s as f32 / i32::MAX as f32;
+                            f * f
+                        })
+                        .sum();
+                    process_rms((sum / data.len() as f32).sqrt());
+                },
+                err_fn,
+                None,
+            ),
+            cpal::SampleFormat::U16 => device.build_input_stream(
+                &stream_config,
+                move |data: &[u16], _| {
+                    if data.is_empty() {
+                        return;
+                    }
+                    let sum: f32 = data
+                        .iter()
+                        .map(|&s| {
+                            let f = (s as f32 - 32768.0) / 32768.0;
+                            f * f
+                        })
+                        .sum();
+                    process_rms((sum / data.len() as f32).sqrt());
+                },
+                err_fn,
+                None,
+            ),
+            _ => {
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            }
         };
 
         if let Ok(stream) = stream_result {
             if stream.play().is_ok() {
-                loop {
-                    std::thread::sleep(Duration::from_secs(60));
+                while !stream_broken.load(Ordering::Acquire)
+                    && MUSIC_SYNC_ENABLED.load(Ordering::Relaxed)
+                {
+                    std::thread::sleep(Duration::from_secs(1));
                 }
             }
         }
+        std::thread::sleep(Duration::from_secs(2));
     });
 }
 
@@ -665,16 +1062,21 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open_settings" => {
-                let _ = open_settings_window(app.clone());
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = open_settings_window(handle).await;
+                });
             }
             "toggle_dual" => {
                 let state = app.state::<SettingsState>();
-                let next = {
+                let (prev, next) = {
                     let mut guard = state.0.lock().unwrap();
+                    let old = guard.clone();
                     guard.dual_mode = !guard.dual_mode;
-                    guard.clone()
+                    (old, guard.clone())
                 };
-                apply_window_settings(app, &next);
+                let _ = write_settings_to_disk(app, &next);
+                apply_window_settings(app, Some(&prev), &next);
                 let _ = app.emit("bandori:settings-updated", &next);
             }
             "toggle_pomo" => {
@@ -682,12 +1084,14 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
             "toggle_click_through" => {
                 let state = app.state::<SettingsState>();
-                let next = {
+                let (prev, next) = {
                     let mut guard = state.0.lock().unwrap();
+                    let old = guard.clone();
                     guard.click_through = !guard.click_through;
-                    guard.clone()
+                    (old, guard.clone())
                 };
-                apply_window_settings(app, &next);
+                let _ = write_settings_to_disk(app, &next);
+                apply_window_settings(app, Some(&prev), &next);
                 let _ = app.emit("bandori:settings-updated", &next);
             }
             "toggle_visibility" => {
@@ -715,7 +1119,10 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = event
             {
-                let _ = open_settings_window(tray.app_handle().clone());
+                let handle = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = open_settings_window(handle).await;
+                });
             }
         })
         .build(app)?;
@@ -733,7 +1140,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let initial = load_settings_from_disk(&handle);
-            apply_window_settings(&handle, &initial);
+            apply_window_settings(&handle, None, &initial);
             app.manage(SettingsState(Mutex::new(initial)));
             setup_tray(&handle)?;
             spawn_global_input_listener(handle.clone());
@@ -743,9 +1150,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            save_window_position,
             trigger_emotion,
             trigger_action,
             open_settings_window,
+            open_external_url,
             get_installed_characters,
             fetch_remote_catalog,
             download_character_pack,

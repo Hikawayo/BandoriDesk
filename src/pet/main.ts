@@ -5,11 +5,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CHARACTER_BY_ID } from "../shared/characters";
 import { resolveCharacterLayerUrls, resolveVoiceAudioUrl } from "../shared/assetLoader";
 import { findPairEasterEgg, isCharacterBirthday } from "../shared/easterEggs";
+import { normalizeKeyboardLayout, resolveKeyInLayout } from "../shared/keyboardLayout";
 import { buildSubtitle, getTimeGreetingEvent, type VoiceEvent } from "../shared/voiceLines";
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type BeatEvent,
+  type CharacterMeta,
   type CursorMoveEvent,
   type EmotionAction,
   type GlobalInputEvent,
@@ -44,12 +46,42 @@ async function bootstrap() {
   let bubbleTimer: number | null = null;
   let activeAudio: HTMLAudioElement | null = null;
 
-  function findLocalDir(charId: string): string | null {
+  // Cached window geometry so cursor tracking doesn't fire 60 async IPC calls/sec
+  let cachedWinX = 0;
+  let cachedWinY = 0;
+  let cachedWinW = 420;
+  let cachedWinH = 440;
+  let savePosTimer: number | null = null;
+
+  async function syncWindowGeometry() {
+    try {
+      const [pos, size] = await Promise.all([appWindow.outerPosition(), appWindow.outerSize()]);
+      cachedWinX = pos.x;
+      cachedWinY = pos.y;
+      cachedWinW = size.width;
+      cachedWinH = size.height;
+    } catch {
+      // Ignore if window is hidden or not yet realized
+    }
+  }
+
+  function findInstalledInfo(charId: string): InstalledCharacterInfo | null {
     const preferredCostume = settings.activeCostumes?.[charId] ?? "casual";
     const exact = installedList.find((i) => i.id === charId && i.costumeId === preferredCostume);
-    if (exact) return exact.localDir;
-    const fallback = installedList.find((i) => i.id === charId);
-    return fallback?.localDir ?? null;
+    if (exact) return exact;
+    // If the user explicitly wants bundled "casual" for a bundled character, don't fall back to another costume
+    if (preferredCostume === "casual" && CHARACTER_BY_ID[charId]?.bundled) {
+      return null;
+    }
+    return installedList.find((i) => i.id === charId) ?? null;
+  }
+
+  function buildEffectiveMeta(base: CharacterMeta, installed: InstalledCharacterInfo | null): CharacterMeta {
+    return {
+      ...base,
+      neckPivot: installed?.neckPivot ?? base.neckPivot,
+      shoulderOverlayBand: installed?.shoulderOverlayBand ?? base.shoulderOverlayBand,
+    };
   }
 
   function showSubtitle(payload: SubtitlePayload, durationMs = 4200) {
@@ -63,7 +95,7 @@ async function bootstrap() {
         activeAudio = audio;
         void audio.play().catch(() => {});
       } catch {
-        // Ignore audio errors
+        // Ignore audio playback errors
       }
     }
 
@@ -85,9 +117,25 @@ async function bootstrap() {
 
   function speakEvent(charId: string, event: VoiceEvent, durationMs = 4200) {
     const sub = buildSubtitle(charId, event);
-    const localDir = findLocalDir(charId);
-    sub.audioUrl = resolveVoiceAudioUrl(localDir, event);
+    const info = findInstalledInfo(charId);
+    sub.audioUrl = resolveVoiceAudioUrl(info?.localDir, event, info?.hasVoiceDir);
     showSubtitle(sub, durationMs);
+  }
+
+  function handleTogglePomodoro() {
+    const running = wellness.togglePomodoro();
+    if (running) {
+      const meta = CHARACTER_BY_ID[settings.activeCharacterId] ?? CHARACTER_BY_ID["gbp-017"];
+      showSubtitle(
+        {
+          speaker: meta.nameZh,
+          accentColor: meta.color,
+          ja: `${settings.pomodoroMinutes}分間、一緒に集中しようね！`,
+          zh: `开始 ${settings.pomodoroMinutes} 分钟番茄钟专注，我陪着你！`,
+        },
+        3200,
+      );
+    }
   }
 
   async function refreshInstalled() {
@@ -98,39 +146,69 @@ async function bootstrap() {
     }
   }
 
-  async function loadCharacters() {
-    const primaryMeta = CHARACTER_BY_ID[settings.activeCharacterId] ?? CHARACTER_BY_ID["gbp-017"];
-    const primaryUrls =
-      resolveCharacterLayerUrls(primaryMeta.id, findLocalDir(primaryMeta.id)) ??
-      resolveCharacterLayerUrls("gbp-017", null);
-    if (primaryUrls) {
-      await renderer.loadCharacter(primaryMeta, primaryUrls, "primary");
+  async function loadSingleSlot(
+    charId: string,
+    fallbackId: string,
+    slot: "primary" | "partner",
+  ): Promise<string> {
+    const targetMeta = CHARACTER_BY_ID[charId] ?? CHARACTER_BY_ID[fallbackId];
+    const installed = findInstalledInfo(targetMeta.id);
+    const targetUrls = resolveCharacterLayerUrls(targetMeta.id, installed?.localDir ?? null);
+
+    if (targetUrls) {
+      try {
+        await renderer.loadCharacter(buildEffectiveMeta(targetMeta, installed), targetUrls, slot);
+        return targetMeta.id;
+      } catch (err) {
+        console.warn(`[BandoriDesk] Failed to load ${targetMeta.id}, falling back to ${fallbackId}:`, err);
+      }
     }
 
-    renderer.setDualMode(settings.dualMode);
-    if (settings.dualMode) {
-      const partnerMeta = CHARACTER_BY_ID[settings.partnerCharacterId] ?? CHARACTER_BY_ID["gbp-022"];
-      const partnerUrls =
-        resolveCharacterLayerUrls(partnerMeta.id, findLocalDir(partnerMeta.id)) ??
-        resolveCharacterLayerUrls("gbp-022", null);
-      if (partnerUrls) {
-        await renderer.loadCharacter(partnerMeta, partnerUrls, "partner");
+    const fbMeta = CHARACTER_BY_ID[fallbackId];
+    const fbUrls = resolveCharacterLayerUrls(fbMeta.id, null);
+    if (fbUrls) {
+      try {
+        await renderer.loadCharacter(fbMeta, fbUrls, slot);
+        return fbMeta.id;
+      } catch (err) {
+        console.error(`[BandoriDesk] Fallback character ${fbMeta.id} failed to load:`, err);
       }
+    }
+    return fbMeta.id;
+  }
+
+  async function loadCharacters() {
+    const loadedPrimaryId = await loadSingleSlot(settings.activeCharacterId, "gbp-017", "primary");
+
+    renderer.setDualMode(settings.dualMode);
+    let loadedPartnerId = settings.partnerCharacterId;
+    if (settings.dualMode) {
+      loadedPartnerId = await loadSingleSlot(settings.partnerCharacterId, "gbp-022", "partner");
     }
 
     primaryMachine.configure({
       sleepTimeoutSec: settings.sleepTimeoutSec,
       eyeTracking: settings.eyeTracking,
       musicSync: settings.musicSync,
-      birthdayMode: isCharacterBirthday(primaryMeta.id),
+      birthdayMode: isCharacterBirthday(loadedPrimaryId),
     });
 
     partnerMachine.configure({
       sleepTimeoutSec: settings.sleepTimeoutSec,
       eyeTracking: settings.eyeTracking,
       musicSync: settings.musicSync,
-      birthdayMode: settings.dualMode && isCharacterBirthday(settings.partnerCharacterId),
+      birthdayMode: settings.dualMode && isCharacterBirthday(loadedPartnerId),
     });
+  }
+
+  function applyRendererDisplaySettings() {
+    renderer.setShowKeyboard(settings.showKeyboard);
+    renderer.setShowMouse(settings.showMouse);
+    renderer.setShowKeyBubbles(settings.showKeyBubbles);
+    renderer.setKeyboardConfig(
+      normalizeKeyboardLayout(settings.keyboardLayout),
+      settings.keyboardOrientation === "viewer" ? "viewer" : "cat",
+    );
   }
 
   const wellness = new WellnessManager({
@@ -185,7 +263,7 @@ async function bootstrap() {
   async function applySettings(next: AppSettings) {
     const prev = settings;
     settings = { ...DEFAULT_SETTINGS, ...next };
-    renderer.setShowKeyboard(settings.showKeyboard);
+    applyRendererDisplaySettings();
     wellness.configure({
       sedentaryReminderMin: settings.sedentaryReminderMin,
       pomodoroMinutes: settings.pomodoroMinutes,
@@ -200,7 +278,12 @@ async function bootstrap() {
     if (reloadNeeded) {
       await refreshInstalled();
       await loadCharacters();
-      if (settings.dualMode && (!prev.dualMode || prev.partnerCharacterId !== settings.partnerCharacterId)) {
+      const pairChanged =
+        settings.dualMode &&
+        (!prev.dualMode ||
+          prev.activeCharacterId !== settings.activeCharacterId ||
+          prev.partnerCharacterId !== settings.partnerCharacterId);
+      if (pairChanged) {
         const pairEgg = findPairEasterEgg(settings.activeCharacterId, settings.partnerCharacterId);
         if (pairEgg) {
           const meta = CHARACTER_BY_ID[settings.activeCharacterId] ?? CHARACTER_BY_ID["gbp-017"];
@@ -224,6 +307,8 @@ async function bootstrap() {
         musicSync: settings.musicSync,
       });
     }
+
+    window.setTimeout(() => void syncWindowGeometry(), 80);
   }
 
   try {
@@ -233,13 +318,14 @@ async function bootstrap() {
     settings = { ...DEFAULT_SETTINGS };
   }
   await refreshInstalled();
-  renderer.setShowKeyboard(settings.showKeyboard);
+  applyRendererDisplaySettings();
   wellness.configure({
     sedentaryReminderMin: settings.sedentaryReminderMin,
     pomodoroMinutes: settings.pomodoroMinutes,
   });
   wellness.start();
   await loadCharacters();
+  await syncWindowGeometry();
 
   if (isCharacterBirthday(settings.activeCharacterId)) {
     primaryMachine.triggerCelebration(5000);
@@ -260,29 +346,55 @@ async function bootstrap() {
   }
 
   await listen<GlobalInputEvent>("bandori:input", (event) => {
-    primaryMachine.onGlobalInput(event.payload.kind, event.payload.side);
+    const { kind, side, keyId, button } = event.payload;
+    const layoutId = settings.dualMode ? "65" : normalizeKeyboardLayout(settings.keyboardLayout);
+    const resolved = keyId ? resolveKeyInLayout(keyId, layoutId) : null;
+    const resolvedKeyId = resolved?.spec.id ?? keyId ?? null;
+    const bubbleLabel = resolved?.bubble ?? null;
+
+    primaryMachine.onGlobalInput(kind, side, keyId, button, bubbleLabel, resolvedKeyId);
     if (settings.dualMode) {
-      partnerMachine.onGlobalInput(event.payload.kind, event.payload.side);
+      partnerMachine.onGlobalInput(kind, side, keyId, button, null, resolvedKeyId);
     }
-    if (event.payload.kind === "key_down" || event.payload.kind === "mouse_down") {
-      wellness.recordActivity(event.payload.kind === "key_down");
+    if (kind === "key_down" || kind === "mouse_down") {
+      wellness.recordActivity(kind === "key_down");
     }
   });
 
-  await listen<CursorMoveEvent>("bandori:cursor", async (event) => {
-    try {
-      const pos = await appWindow.outerPosition();
-      const size = await appWindow.outerSize();
-      const centerX = pos.x + size.width * 0.5;
-      const centerY = pos.y + size.height * 0.42;
-      const normX = (event.payload.x - centerX) / 420;
-      const normY = (event.payload.y - centerY) / 340;
-      primaryMachine.onGlobalCursor(normX, normY);
-      if (settings.dualMode) {
-        partnerMachine.onGlobalCursor(normX, normY);
-      }
-    } catch {
-      // Ignore when hidden
+  await listen<CursorMoveEvent>("bandori:cursor", (event) => {
+    wellness.recordCursorActivity();
+    const dpr = window.devicePixelRatio || 1;
+    const screenW = Math.max(1, window.screen.width * dpr);
+    const screenH = Math.max(1, window.screen.height * dpr);
+    const screenNX = event.payload.x / screenW;
+    const screenNY = event.payload.y / screenH;
+    const rangeX = 420 * dpr;
+    const rangeY = 340 * dpr;
+    const centerY = cachedWinY + cachedWinH * 0.40;
+
+    if (settings.dualMode) {
+      const leftCenterX = cachedWinX + cachedWinW * 0.25;
+      const rightCenterX = cachedWinX + cachedWinW * 0.75;
+      primaryMachine.onGlobalCursor(
+        (event.payload.x - leftCenterX) / rangeX,
+        (event.payload.y - centerY) / rangeY,
+        screenNX,
+        screenNY,
+      );
+      partnerMachine.onGlobalCursor(
+        (event.payload.x - rightCenterX) / rangeX,
+        (event.payload.y - centerY) / rangeY,
+        screenNX,
+        screenNY,
+      );
+    } else {
+      const centerX = cachedWinX + cachedWinW * 0.5;
+      primaryMachine.onGlobalCursor(
+        (event.payload.x - centerX) / rangeX,
+        (event.payload.y - centerY) / rangeY,
+        screenNX,
+        screenNY,
+      );
     }
   });
 
@@ -303,25 +415,48 @@ async function bootstrap() {
 
   await listen<string>("bandori:action", (event) => {
     if (event.payload === "toggle_pomodoro") {
-      wellness.togglePomodoro();
+      handleTogglePomodoro();
     } else if (event.payload === "greet") {
       speakEvent(settings.activeCharacterId, getTimeGreetingEvent(), 4200);
     }
   });
 
   await appWindow.onMoved((event) => {
+    cachedWinX = event.payload.x;
+    cachedWinY = event.payload.y;
     primaryMachine.onWindowMoved(event.payload.x);
+    if (settings.dualMode) {
+      partnerMachine.onWindowMoved(event.payload.x);
+    }
+    if (savePosTimer !== null) window.clearTimeout(savePosTimer);
+    savePosTimer = window.setTimeout(() => {
+      void invoke("save_window_position", { x: cachedWinX, y: cachedWinY }).catch(() => {});
+    }, 500);
+  });
+
+  await appWindow.onResized((event) => {
+    cachedWinW = event.payload.width;
+    cachedWinH = event.payload.height;
   });
 
   let pointerDownX = 0;
   let pointerDownY = 0;
+  let pointerDownInsideCanvas = false;
   let dragged = false;
 
   canvas.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
     pointerDownX = e.clientX;
     pointerDownY = e.clientY;
+    pointerDownInsideCanvas = true;
     dragged = false;
+  });
+
+  window.addEventListener("mouseup", () => {
+    pointerDownInsideCanvas = false;
+  });
+  window.addEventListener("blur", () => {
+    pointerDownInsideCanvas = false;
   });
 
   canvas.addEventListener("mousemove", (e) => {
@@ -329,10 +464,11 @@ async function bootstrap() {
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
 
-    if (e.buttons === 1 && !dragged) {
+    if (e.buttons === 1 && pointerDownInsideCanvas && !dragged) {
       const dist = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
       if (dist > 6) {
         dragged = true;
+        pointerDownInsideCanvas = false;
         void appWindow.startDragging();
       }
       return;
@@ -367,19 +503,7 @@ async function bootstrap() {
 
   btnPomodoro.addEventListener("click", (e) => {
     e.stopPropagation();
-    const running = wellness.togglePomodoro();
-    if (running) {
-      const meta = CHARACTER_BY_ID[settings.activeCharacterId] ?? CHARACTER_BY_ID["gbp-017"];
-      showSubtitle(
-        {
-          speaker: meta.nameZh,
-          accentColor: meta.color,
-          ja: `${settings.pomodoroMinutes}分間、一緒に集中しようね！`,
-          zh: `开始 ${settings.pomodoroMinutes} 分钟番茄钟专注，我陪着你！`,
-        },
-        3200,
-      );
-    }
+    handleTogglePomodoro();
   });
 
   btnEmotion.addEventListener("click", (e) => {
@@ -391,17 +515,24 @@ async function bootstrap() {
 
   btnSettings.addEventListener("click", (e) => {
     e.stopPropagation();
-    void invoke("open_settings_window");
+    void invoke("open_settings_window").catch((err) => {
+      console.error("[BandoriDesk] Failed to open settings window:", err);
+    });
   });
 
   let lastTime = performance.now();
+  let lastDrawAt = 0;
   function frame(now: number) {
     const dt = Math.min(0.1, (now - lastTime) / 1000);
     lastTime = now;
     if (!document.hidden) {
       const s1 = primaryMachine.tick(now, dt);
       const s2 = settings.dualMode ? partnerMachine.tick(now, dt) : null;
-      renderer.render(s1, now, s2);
+      const idle = s1.isIdle && (!s2 || s2.isIdle);
+      if (!idle || now - lastDrawAt >= 48) {
+        renderer.render(s1, now, s2);
+        lastDrawAt = now;
+      }
     }
     requestAnimationFrame(frame);
   }

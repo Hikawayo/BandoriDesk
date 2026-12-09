@@ -22,7 +22,7 @@ export function resolveCharacterLayerUrls(
   localDir?: string | null,
 ): CharacterLayerUrls | null {
   if (localDir) {
-    const cleanDir = localDir.replace(/[\\/]+$/, "");
+    const cleanDir = localDir.replace(/\\/g, "/").replace(/\/+$/, "");
     const toSrc = (file: string) => convertFileSrc(`${cleanDir}/${file}`);
     return {
       headBack: toSrc("head_back.webp"),
@@ -65,8 +65,12 @@ export function resolveCharacterLayerUrls(
   };
 }
 
-export function resolveVoiceAudioUrl(localDir: string | null | undefined, event: string): string | undefined {
-  if (!localDir) return undefined;
-  const cleanDir = localDir.replace(/[\\/]+$/, "");
+export function resolveVoiceAudioUrl(
+  localDir: string | null | undefined,
+  event: string,
+  hasVoiceDir?: boolean,
+): string | undefined {
+  if (!localDir || !hasVoiceDir) return undefined;
+  const cleanDir = localDir.replace(/\\/g, "/").replace(/\/+$/, "");
   return convertFileSrc(`${cleanDir}/voice/${event}.mp3`);
 }

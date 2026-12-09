@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { BANDS, CHARACTERS, CHARACTER_BY_ID } from "../shared/characters";
 import { findPairEasterEgg, getTodayBirthdayCharacters } from "../shared/easterEggs";
 import {
@@ -11,6 +12,8 @@ import {
   type CatalogCharacterEntry,
   type EmotionAction,
   type InstalledCharacterInfo,
+  type KeyboardLayoutId,
+  type KeyboardOrientation,
   type RemoteCatalog,
 } from "../shared/types";
 
@@ -57,6 +60,10 @@ export const App: React.FC = () => {
     return map;
   }, [catalogList]);
 
+  const saveTimerRef = useRef<number | null>(null);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
+
   async function loadInitial() {
     try {
       const s = await invoke<AppSettings>("get_settings");
@@ -77,7 +84,7 @@ export const App: React.FC = () => {
     }
   }
 
-  async function refreshCatalog(showFeedback = true) {
+  async function refreshCatalog(showFeedback = true): Promise<CatalogCharacterEntry[]> {
     setCatalogLoading(true);
     try {
       const remote = await invoke<RemoteCatalog>("fetch_remote_catalog");
@@ -85,10 +92,12 @@ export const App: React.FC = () => {
       if (showFeedback) {
         setStatusMsg(`已同步远端清单（共 ${remote.characters.length} 套角色/衣装包）`);
       }
+      return remote.characters;
     } catch (err) {
       if (showFeedback) {
         setStatusMsg(`清单获取失败：${String(err)}`);
       }
+      return [];
     } finally {
       setCatalogLoading(false);
     }
@@ -96,27 +105,55 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void loadInitial();
+    let unlisten: (() => void) | null = null;
+    void listen<AppSettings>("bandori:settings-updated", (event) => {
+      setSettings({ ...DEFAULT_SETTINGS, ...event.payload });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      if (unlisten) unlisten();
+    };
   }, []);
 
-  async function updateSettings(patch: Partial<AppSettings>) {
-    const next = { ...settings, ...patch };
+  async function updateSettings(patch: Partial<AppSettings>, debounceMs = 0) {
+    const next = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
     setSettings(next);
-    try {
-      await invoke("save_settings", { settings: next });
-    } catch (err) {
-      setStatusMsg(`保存设置失败：${String(err)}`);
+
+    const commit = async () => {
+      try {
+        await invoke("save_settings", { settings: settingsRef.current });
+      } catch (err) {
+        setStatusMsg(`保存设置失败：${String(err)}`);
+      }
+    };
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    if (debounceMs > 0) {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void commit();
+      }, debounceMs);
+    } else {
+      await commit();
     }
   }
 
   async function ensureInstalledAndSelect(charId: string, costumeId = "casual", isBundled?: boolean) {
     const localPacks = installedByChar[charId] ?? [];
     const localMatch = localPacks.find((p) => p.costumeId === costumeId);
-    const remotePacks = catalogByChar[charId] ?? [];
-    const remoteMatch = remotePacks.find((p) => p.costumeId === costumeId) ?? remotePacks[0];
+    let remotePacks = catalogByChar[charId] ?? [];
+    let remoteMatch = remotePacks.find((p) => p.costumeId === costumeId) ?? remotePacks[0];
     const needsUpdate = Boolean(localMatch && remoteMatch && localMatch.version !== remoteMatch.version);
 
     const applyChoice = async () => {
-      const nextCostumes = { ...settings.activeCostumes, [charId]: costumeId };
+      const nextCostumes = { ...settingsRef.current.activeCostumes, [charId]: costumeId };
       if (pickTarget === "partner") {
         await updateSettings({
           dualMode: true,
@@ -139,9 +176,14 @@ export const App: React.FC = () => {
     }
 
     if (!remoteMatch) {
-      setStatusMsg("正在同步远端清单，请稍候重试…");
-      await refreshCatalog(true);
-      return;
+      setStatusMsg("正在同步远端清单，请稍候…");
+      const synced = await refreshCatalog(false);
+      remotePacks = synced.filter((item) => item.id === charId);
+      remoteMatch = remotePacks.find((p) => p.costumeId === costumeId) ?? remotePacks[0];
+      if (!remoteMatch) {
+        setStatusMsg("未在远端清单中找到该角色资源包，请检查网络或镜像前缀");
+        return;
+      }
     }
 
     const dlKey = `${charId}:${remoteMatch.costumeId}`;
@@ -331,8 +373,11 @@ export const App: React.FC = () => {
               {filteredChars.map((ch) => {
                 const isPrimary = settings.activeCharacterId === ch.id;
                 const isPartner = settings.dualMode && settings.partnerCharacterId === ch.id;
-                const local = (installedByChar[ch.id] ?? [])[0];
-                const remote = (catalogByChar[ch.id] ?? [])[0];
+                const activeCos = settings.activeCostumes?.[ch.id] ?? "casual";
+                const localList = installedByChar[ch.id] ?? [];
+                const remoteList = catalogByChar[ch.id] ?? [];
+                const local = localList.find((p) => p.costumeId === activeCos) ?? localList[0];
+                const remote = remoteList.find((p) => p.costumeId === activeCos) ?? remoteList[0];
                 const isDownloading = downloadingKey?.startsWith(`${ch.id}:`) ?? false;
                 const hasUpdate = Boolean(local && remote && local.version !== remote.version);
 
@@ -564,11 +609,58 @@ export const App: React.FC = () => {
               </label>
 
               <label className="setting-row">
-                <span>显示迷你桌面键盘</span>
+                <span>显示机械键盘</span>
                 <input
                   type="checkbox"
                   checked={settings.showKeyboard}
                   onChange={(e) => void updateSettings({ showKeyboard: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>键盘布局</span>
+                <select
+                  value={settings.keyboardLayout}
+                  onChange={(e) =>
+                    void updateSettings({ keyboardLayout: e.target.value as KeyboardLayoutId })
+                  }
+                >
+                  <option value="65">65% 紧凑配列（默认）</option>
+                  <option value="98">98 配列（含数字区）</option>
+                  <option value="108">108 全尺寸配列</option>
+                </select>
+              </label>
+
+              <label className="setting-row">
+                <span>键盘朝向</span>
+                <select
+                  value={settings.keyboardOrientation}
+                  onChange={(e) =>
+                    void updateSettings({
+                      keyboardOrientation: e.target.value as KeyboardOrientation,
+                    })
+                  }
+                >
+                  <option value="cat">面向角色（原版视角）</option>
+                  <option value="viewer">面向屏幕（正向字符）</option>
+                </select>
+              </label>
+
+              <label className="setting-row">
+                <span>显示桌面鼠标</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showMouse}
+                  onChange={(e) => void updateSettings({ showMouse: e.target.checked })}
+                />
+              </label>
+
+              <label className="setting-row">
+                <span>显示按键悬浮气泡</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showKeyBubbles}
+                  onChange={(e) => void updateSettings({ showKeyBubbles: e.target.checked })}
                 />
               </label>
 
@@ -642,9 +734,17 @@ export const App: React.FC = () => {
                     <strong>v{updateInfo.latestVersion}</strong>
                   </div>
                   {updateInfo.hasUpdate && (
-                    <a href={updateInfo.releaseUrl} target="_blank" rel="noreferrer">
+                    <button
+                      className="btn-secondary"
+                      onClick={() =>
+                        void invoke("open_external_url", { url: updateInfo.releaseUrl }).catch(
+                          (err) => setStatusMsg(`打开链接失败：${String(err)}`),
+                        )
+                      }
+                      type="button"
+                    >
                       查看本次 Release 更新说明
-                    </a>
+                    </button>
                   )}
                 </div>
               )}
@@ -660,7 +760,7 @@ export const App: React.FC = () => {
                 <input
                   type="text"
                   value={settings.catalogUrl}
-                  onChange={(e) => void updateSettings({ catalogUrl: e.target.value })}
+                  onChange={(e) => void updateSettings({ catalogUrl: e.target.value }, 400)}
                   placeholder={DEFAULT_CATALOG_URL}
                 />
               </label>
@@ -669,7 +769,7 @@ export const App: React.FC = () => {
                 <input
                   type="text"
                   value={settings.mirrorPrefix}
-                  onChange={(e) => void updateSettings({ mirrorPrefix: e.target.value })}
+                  onChange={(e) => void updateSettings({ mirrorPrefix: e.target.value }, 400)}
                   placeholder="例如：https://gh-proxy.com/"
                 />
               </label>
