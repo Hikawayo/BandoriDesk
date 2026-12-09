@@ -1,0 +1,143 @@
+export type BandId =
+  | "popipa"
+  | "afterglow"
+  | "hhw"
+  | "pasupa"
+  | "roselia"
+  | "morfonica"
+  | "ras"
+  | "mygo";
+
+export type ExpressionId =
+  | "idle"
+  | "blink"
+  | "happy"
+  | "angry"
+  | "boop"
+  | "dizzy"
+  | "sleep";
+
+export type EmotionAction =
+  | "happy"
+  | "love"
+  | "angry"
+  | "boop"
+  | "dizzy"
+  | "sleep";
+
+export interface BandMeta {
+  id: BandId;
+  bestdoriBandId: number;
+  name: string;
+  shortName: string;
+  color: string;
+}
+
+export interface CharacterMeta {
+  id: string;
+  bestdoriId: string;
+  slug: string;
+  bandId: BandId;
+  nameZh: string;
+  nameJa: string;
+  color: string;
+  sleeveColor: string;
+  skinColor: string;
+  neckPivot: [number, number];
+  shoulderOverlayBand: [number, number];
+  bundled?: boolean;
+}
+
+export interface CharacterLayerUrls {
+  headBack: string;
+  torso: string;
+  headIdle: string;
+  headBlink: string;
+  headHappy: string;
+  headAngry: string;
+  headBoop: string;
+  headDizzy: string;
+  headSleep: string;
+  headIdleBase: string;
+  headIdleEyes: string;
+  headIdleTop: string;
+}
+
+export interface CatalogCharacterEntry {
+  id: string;
+  bestdoriId: string;
+  slug: string;
+  bandId: string;
+  nameZh: string;
+  nameJa: string;
+  color: string;
+  costumeId: string;
+  version: string;
+  sha256: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  neckPivot: [number, number];
+  shoulderOverlayBand: [number, number];
+}
+
+export interface RemoteCatalog {
+  schemaVersion: number;
+  generatedAt: string;
+  characters: CatalogCharacterEntry[];
+}
+
+export interface InstalledCharacterInfo {
+  id: string;
+  costumeId: string;
+  version: string;
+  localDir: string;
+}
+
+export interface AppSettings {
+  activeCharacterId: string;
+  scale: number;
+  alwaysOnTop: boolean;
+  clickThrough: boolean;
+  autoStart: boolean;
+  showKeyboard: boolean;
+  eyeTracking: boolean;
+  sleepTimeoutSec: number;
+  catalogUrl: string;
+  mirrorPrefix: string;
+  windowX?: number;
+  windowY?: number;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseNotes: string;
+  releaseUrl: string;
+}
+
+export interface GlobalInputEvent {
+  kind: "key_down" | "key_up" | "mouse_down" | "mouse_up";
+  side: "left" | "right";
+}
+
+export interface CursorMoveEvent {
+  x: number;
+  y: number;
+}
+
+export const DEFAULT_CATALOG_URL =
+  "https://github.com/Hikawayo/BandoriDesk/releases/download/assets-v1/catalog.json";
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  activeCharacterId: "gbp-017",
+  scale: 1.0,
+  alwaysOnTop: true,
+  clickThrough: false,
+  autoStart: false,
+  showKeyboard: true,
+  eyeTracking: true,
+  sleepTimeoutSec: 300,
+  catalogUrl: DEFAULT_CATALOG_URL,
+  mirrorPrefix: "",
+};
