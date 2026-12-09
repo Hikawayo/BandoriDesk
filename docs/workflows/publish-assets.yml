@@ -1,0 +1,50 @@
+name: Publish 40-Character Asset Catalog
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "pipeline/build_assets.py"
+      - ".github/workflows/publish-assets.yml"
+  workflow_dispatch:
+    inputs:
+      asset_version:
+        description: "Asset catalog version (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Pillow
+        run: pip install pillow
+
+      - name: Build all 40 GBP character ZIP packs + catalog.json
+        run: |
+          VER="${{ github.event.inputs.asset_version || '1.0.0' }}"
+          python3 pipeline/build_assets.py --all --package --out-dir dist-assets --asset-version "$VER"
+          ls -lh dist-assets/packages/
+
+      - name: Publish asset packs to assets-v1 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: assets-v1
+          name: "BandoriDesk 40-Character Asset Packs (v1)"
+          body: "Automated 40-character Spine 4.0 head-body separated WebP packs and catalog.json for BandoriDesk in-app hot downloads."
+          prerelease: false
+          make_latest: "false"
+          files: |
+            dist-assets/packages/*.zip
+            dist-assets/packages/catalog.json
