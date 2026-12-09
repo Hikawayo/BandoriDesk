@@ -355,7 +355,7 @@ async fn download_character_pack(
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(name) = file.enclosed_name().and_then(|p| p.file_name()).map(|n| n.to_owned()) else {
+        let Some(name) = file.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_owned())) else {
             continue;
         };
         let out_path = target_dir.join(name);
@@ -574,8 +574,9 @@ fn spawn_music_beat_listener(app: AppHandle) {
             let _ = app_clone.emit("bandori:beat", BeatEvent { level, beat });
         };
 
-        let stream_config: cpal::StreamConfig = config.clone().into();
-        let stream_result = match config.sample_format() {
+        let sample_format = config.sample_format();
+        let stream_config: cpal::StreamConfig = config.into();
+        let stream_result = match sample_format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &stream_config,
                 move |data: &[f32], _| {
