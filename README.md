@@ -1,6 +1,6 @@
 # BandoriDesk
 
-从零独立开发的 *BanG Dream! Girls Band Party!*（GBP）极简轻量桌面陪伴宠物（Tauri v2 + Rust + TypeScript + Canvas 2D）。
+基于BanG Dream! Girls Band Party!（GBP）极简轻量桌面陪伴宠物
 
 ## v1.0 核心特性
 
