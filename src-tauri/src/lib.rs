@@ -400,6 +400,7 @@ async fn open_settings_window(app: AppHandle) -> Result<(), String> {
         .min_inner_size(680.0, 480.0)
         .center()
         .resizable(true)
+        .additional_browser_args("--autoplay-policy=no-user-gesture-required")
         .build()
         .map_err(|e| e.to_string())?;
     Ok(())

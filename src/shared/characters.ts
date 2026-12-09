@@ -11,8 +11,8 @@ export const BANDS: BandMeta[] = [
   { id: "mygo", bestdoriBandId: 45, name: "MyGO!!!!!", shortName: "MyGO", color: "#3388BB" },
 ];
 
-const DEFAULT_PIVOT: [number, number] = [0.521, 0.695];
-const DEFAULT_BAND: [number, number] = [0.76, 0.94];
+const DEFAULT_PIVOT: [number, number] = [0.513, 0.737];
+const DEFAULT_BAND: [number, number] = [0.796, 0.961];
 const DEFAULT_SKIN = "#FCE7DC";
 
 function makeChar(
