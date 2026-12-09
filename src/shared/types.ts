@@ -72,6 +72,7 @@ export interface CatalogCharacterEntry {
   nameJa: string;
   color: string;
   costumeId: string;
+  costumeName?: string;
   version: string;
   sha256: string;
   sizeBytes: number;
@@ -95,6 +96,9 @@ export interface InstalledCharacterInfo {
 
 export interface AppSettings {
   activeCharacterId: string;
+  dualMode: boolean;
+  partnerCharacterId: string;
+  activeCostumes: Record<string, string>;
   scale: number;
   alwaysOnTop: boolean;
   clickThrough: boolean;
@@ -102,6 +106,12 @@ export interface AppSettings {
   showKeyboard: boolean;
   eyeTracking: boolean;
   sleepTimeoutSec: number;
+  musicSync: boolean;
+  voiceEnabled: boolean;
+  voiceVolume: number;
+  showSubtitles: boolean;
+  sedentaryReminderMin: number;
+  pomodoroMinutes: number;
   catalogUrl: string;
   mirrorPrefix: string;
   windowX?: number;
@@ -114,6 +124,7 @@ export interface AppUpdateInfo {
   hasUpdate: boolean;
   releaseNotes: string;
   releaseUrl: string;
+  installerUrl?: string | null;
 }
 
 export interface GlobalInputEvent {
@@ -126,11 +137,27 @@ export interface CursorMoveEvent {
   y: number;
 }
 
+export interface BeatEvent {
+  level: number;
+  beat: boolean;
+}
+
+export interface SubtitlePayload {
+  speaker: string;
+  accentColor: string;
+  ja: string;
+  zh: string;
+  audioUrl?: string;
+}
+
 export const DEFAULT_CATALOG_URL =
   "https://github.com/Hikawayo/BandoriDesk/releases/download/assets-v1/catalog.json";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   activeCharacterId: "gbp-017",
+  dualMode: false,
+  partnerCharacterId: "gbp-022",
+  activeCostumes: {},
   scale: 1.0,
   alwaysOnTop: true,
   clickThrough: false,
@@ -138,6 +165,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showKeyboard: true,
   eyeTracking: true,
   sleepTimeoutSec: 300,
+  musicSync: true,
+  voiceEnabled: true,
+  voiceVolume: 0.7,
+  showSubtitles: true,
+  sedentaryReminderMin: 45,
+  pomodoroMinutes: 25,
   catalogUrl: DEFAULT_CATALOG_URL,
   mirrorPrefix: "",
 };

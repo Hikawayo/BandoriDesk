@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BANDS, CHARACTERS } from "../shared/characters";
+import { BANDS, CHARACTERS, CHARACTER_BY_ID } from "../shared/characters";
+import { findPairEasterEgg, getTodayBirthdayCharacters } from "../shared/easterEggs";
 import {
   DEFAULT_CATALOG_URL,
   DEFAULT_SETTINGS,
@@ -13,7 +14,7 @@ import {
   type RemoteCatalog,
 } from "../shared/types";
 
-type TabId = "characters" | "behavior" | "updates";
+type TabId = "characters" | "companion" | "behavior" | "updates";
 
 const EMOTION_BUTTONS: Array<{ id: EmotionAction; label: string }> = [
   { id: "happy", label: "开心" },
@@ -27,21 +28,41 @@ const EMOTION_BUTTONS: Array<{ id: EmotionAction; label: string }> = [
 export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>("characters");
   const [selectedBand, setSelectedBand] = useState<"all" | BandId>("all");
+  const [pickTarget, setPickTarget] = useState<"primary" | "partner">("primary");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [installed, setInstalled] = useState<Record<string, InstalledCharacterInfo>>({});
-  const [catalog, setCatalog] = useState<Record<string, CatalogCharacterEntry>>({});
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [installedList, setInstalledList] = useState<InstalledCharacterInfo[]>([]);
+  const [catalogList, setCatalogList] = useState<CatalogCharacterEntry[]>([]);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  const installedByChar = useMemo(() => {
+    const map: Record<string, InstalledCharacterInfo[]> = {};
+    for (const item of installedList) {
+      if (!map[item.id]) map[item.id] = [];
+      map[item.id].push(item);
+    }
+    return map;
+  }, [installedList]);
+
+  const catalogByChar = useMemo(() => {
+    const map: Record<string, CatalogCharacterEntry[]> = {};
+    for (const item of catalogList) {
+      if (!map[item.id]) map[item.id] = [];
+      map[item.id].push(item);
+    }
+    return map;
+  }, [catalogList]);
 
   async function loadInitial() {
     try {
       const s = await invoke<AppSettings>("get_settings");
       setSettings({ ...DEFAULT_SETTINGS, ...s });
     } catch {
-      // fallback to defaults
+      // fallback
     }
     await refreshInstalled();
     await refreshCatalog(false);
@@ -50,9 +71,9 @@ export const App: React.FC = () => {
   async function refreshInstalled() {
     try {
       const list = await invoke<InstalledCharacterInfo[]>("get_installed_characters");
-      setInstalled(Object.fromEntries(list.map((i) => [i.id, i])));
+      setInstalledList(list);
     } catch {
-      setInstalled({});
+      setInstalledList([]);
     }
   }
 
@@ -60,9 +81,9 @@ export const App: React.FC = () => {
     setCatalogLoading(true);
     try {
       const remote = await invoke<RemoteCatalog>("fetch_remote_catalog");
-      setCatalog(Object.fromEntries(remote.characters.map((c) => [c.id, c])));
+      setCatalogList(remote.characters);
       if (showFeedback) {
-        setStatusMsg(`已同步远端角色清单（共 ${remote.characters.length} 名角色）`);
+        setStatusMsg(`已同步远端清单（共 ${remote.characters.length} 套角色/衣装包）`);
       }
     } catch (err) {
       if (showFeedback) {
@@ -87,40 +108,54 @@ export const App: React.FC = () => {
     }
   }
 
-  async function handleSelectCharacter(charId: string, isBundled?: boolean) {
-    const local = installed[charId];
-    const remote = catalog[charId];
-    const needsUpdate = Boolean(local && remote && local.version !== remote.version);
+  async function ensureInstalledAndSelect(charId: string, costumeId = "casual", isBundled?: boolean) {
+    const localPacks = installedByChar[charId] ?? [];
+    const localMatch = localPacks.find((p) => p.costumeId === costumeId);
+    const remotePacks = catalogByChar[charId] ?? [];
+    const remoteMatch = remotePacks.find((p) => p.costumeId === costumeId) ?? remotePacks[0];
+    const needsUpdate = Boolean(localMatch && remoteMatch && localMatch.version !== remoteMatch.version);
 
-    if (isBundled && !needsUpdate) {
-      await updateSettings({ activeCharacterId: charId });
-      setStatusMsg("已切换角色");
+    const applyChoice = async () => {
+      const nextCostumes = { ...settings.activeCostumes, [charId]: costumeId };
+      if (pickTarget === "partner") {
+        await updateSettings({
+          dualMode: true,
+          partnerCharacterId: charId,
+          activeCostumes: nextCostumes,
+        });
+        setStatusMsg("已切换双人同屏搭档");
+      } else {
+        await updateSettings({
+          activeCharacterId: charId,
+          activeCostumes: nextCostumes,
+        });
+        setStatusMsg("已切换主角色");
+      }
+    };
+
+    if ((isBundled && costumeId === "casual" && !needsUpdate) || (localMatch && !needsUpdate)) {
+      await applyChoice();
       return;
     }
 
-    if (local && !needsUpdate) {
-      await updateSettings({ activeCharacterId: charId });
-      setStatusMsg("已切换角色");
-      return;
-    }
-
-    if (!remote) {
-      setStatusMsg("正在同步远端角色清单，请稍候重试…");
+    if (!remoteMatch) {
+      setStatusMsg("正在同步远端清单，请稍候重试…");
       await refreshCatalog(true);
       return;
     }
 
-    setDownloadingId(charId);
-    setStatusMsg(`正在下载 ${remote.nameZh} 资源包…`);
+    const dlKey = `${charId}:${remoteMatch.costumeId}`;
+    setDownloadingKey(dlKey);
+    setStatusMsg(`正在下载 ${remoteMatch.nameZh}（${remoteMatch.costumeId}）资源包…`);
     try {
-      await invoke<InstalledCharacterInfo>("download_character_pack", { entry: remote });
+      await invoke<InstalledCharacterInfo>("download_character_pack", { entry: remoteMatch });
       await refreshInstalled();
-      await updateSettings({ activeCharacterId: charId });
-      setStatusMsg(`${remote.nameZh} 已下载并启用`);
+      await applyChoice();
+      setStatusMsg(`${remoteMatch.nameZh} 已下载并启用`);
     } catch (err) {
       setStatusMsg(`下载失败：${String(err)}`);
     } finally {
-      setDownloadingId(null);
+      setDownloadingKey(null);
     }
   }
 
@@ -137,17 +172,52 @@ export const App: React.FC = () => {
     }
   }
 
+  async function handleOneClickUpdate() {
+    if (!updateInfo?.installerUrl) return;
+    setInstallingUpdate(true);
+    setStatusMsg("正在后台下载新版安装包并准备自动覆盖安装…");
+    try {
+      await invoke("download_and_install_update", { installerUrl: updateInfo.installerUrl });
+    } catch (err) {
+      setStatusMsg(`自动下载安装失败：${String(err)}`);
+      setInstallingUpdate(false);
+    }
+  }
+
   const filteredChars = useMemo(() => {
     if (selectedBand === "all") return CHARACTERS;
     return CHARACTERS.filter((c) => c.bandId === selectedBand);
   }, [selectedBand]);
+
+  const birthdayIds = useMemo(() => getTodayBirthdayCharacters(), []);
+  const activePairEgg = useMemo(
+    () =>
+      settings.dualMode
+        ? findPairEasterEgg(settings.activeCharacterId, settings.partnerCharacterId)
+        : null,
+    [settings.dualMode, settings.activeCharacterId, settings.partnerCharacterId],
+  );
+
+  const activeCostumesForCurrent = useMemo(() => {
+    const id = pickTarget === "partner" ? settings.partnerCharacterId : settings.activeCharacterId;
+    const remote = catalogByChar[id] ?? [];
+    const seen = new Set<string>(["casual"]);
+    const list: Array<{ id: string; label: string }> = [{ id: "casual", label: "日常便服" }];
+    for (const r of remote) {
+      if (!seen.has(r.costumeId)) {
+        seen.add(r.costumeId);
+        list.push({ id: r.costumeId, label: r.costumeName || r.costumeId });
+      }
+    }
+    return { charId: id, list };
+  }, [pickTarget, settings.activeCharacterId, settings.partnerCharacterId, catalogByChar]);
 
   return (
     <div className="shell">
       <header className="topbar">
         <div>
           <h1>BandoriDesk</h1>
-          <p className="subtitle">极简邦邦桌面陪伴 · 40 人基础便服与核心交互</p>
+          <p className="subtitle">极简邦邦桌面陪伴 · 40 人 · 听歌律动 · 双人同屏 · 语音气泡</p>
         </div>
         <nav className="tabs" role="tablist">
           <button
@@ -155,7 +225,14 @@ export const App: React.FC = () => {
             onClick={() => setTab("characters")}
             type="button"
           >
-            角色库 (40)
+            角色与衣装
+          </button>
+          <button
+            className={tab === "companion" ? "tab active" : "tab"}
+            onClick={() => setTab("companion")}
+            type="button"
+          >
+            陪伴体验
           </button>
           <button
             className={tab === "behavior" ? "tab active" : "tab"}
@@ -179,6 +256,46 @@ export const App: React.FC = () => {
       <main className="content">
         {tab === "characters" && (
           <section>
+            <div className="filter-bar">
+              <div className="band-pills">
+                <button
+                  className={pickTarget === "primary" ? "pill active" : "pill"}
+                  onClick={() => setPickTarget("primary")}
+                  type="button"
+                >
+                  设置主角色
+                </button>
+                <button
+                  className={pickTarget === "partner" ? "pill active" : "pill"}
+                  onClick={() => setPickTarget("partner")}
+                  type="button"
+                >
+                  设置双人搭档
+                </button>
+              </div>
+              <div className="band-pills">
+                {activeCostumesForCurrent.list.map((cos) => {
+                  const curCos = settings.activeCostumes?.[activeCostumesForCurrent.charId] ?? "casual";
+                  return (
+                    <button
+                      key={cos.id}
+                      className={curCos === cos.id ? "pill active" : "pill"}
+                      onClick={() =>
+                        void ensureInstalledAndSelect(
+                          activeCostumesForCurrent.charId,
+                          cos.id,
+                          CHARACTER_BY_ID[activeCostumesForCurrent.charId]?.bundled,
+                        )
+                      }
+                      type="button"
+                    >
+                      衣装：{cos.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="filter-bar">
               <div className="band-pills">
                 <button
@@ -212,16 +329,23 @@ export const App: React.FC = () => {
 
             <div className="char-grid">
               {filteredChars.map((ch) => {
-                const isActive = settings.activeCharacterId === ch.id;
-                const local = installed[ch.id];
-                const remote = catalog[ch.id];
-                const isDownloading = downloadingId === ch.id;
+                const isPrimary = settings.activeCharacterId === ch.id;
+                const isPartner = settings.dualMode && settings.partnerCharacterId === ch.id;
+                const local = (installedByChar[ch.id] ?? [])[0];
+                const remote = (catalogByChar[ch.id] ?? [])[0];
+                const isDownloading = downloadingKey?.startsWith(`${ch.id}:`) ?? false;
                 const hasUpdate = Boolean(local && remote && local.version !== remote.version);
 
                 let badge = "可下载";
                 let badgeClass = "badge muted";
                 if (isDownloading) {
                   badge = "下载中…";
+                  badgeClass = "badge accent";
+                } else if (isPrimary) {
+                  badge = "主角色";
+                  badgeClass = "badge ok";
+                } else if (isPartner) {
+                  badge = "搭档中";
                   badgeClass = "badge accent";
                 } else if (hasUpdate) {
                   badge = "可更新";
@@ -237,9 +361,9 @@ export const App: React.FC = () => {
                 return (
                   <button
                     key={ch.id}
-                    className={isActive ? "char-card active" : "char-card"}
+                    className={isPrimary || isPartner ? "char-card active" : "char-card"}
                     disabled={isDownloading}
-                    onClick={() => void handleSelectCharacter(ch.id, ch.bundled)}
+                    onClick={() => void ensureInstalledAndSelect(ch.id, "casual", ch.bundled)}
                     style={{ "--char-color": ch.color } as React.CSSProperties}
                     type="button"
                   >
@@ -250,10 +374,141 @@ export const App: React.FC = () => {
                       <div className="char-name">{ch.nameZh}</div>
                       <div className="char-ja">{ch.nameJa}</div>
                     </div>
-                    <span className={badgeClass}>{isActive ? "使用中" : badge}</span>
+                    <span className={badgeClass}>{badge}</span>
                   </button>
                 );
               })}
+            </div>
+          </section>
+        )}
+
+        {tab === "companion" && (
+          <section className="panel-stack">
+            <div className="card">
+              <h2>双人同屏与彩蛋</h2>
+              <label className="setting-row">
+                <span>开启双人同屏模式</span>
+                <input
+                  type="checkbox"
+                  checked={settings.dualMode}
+                  onChange={(e) => void updateSettings({ dualMode: e.target.checked })}
+                />
+              </label>
+              <div className="action-row" style={{ marginTop: 10 }}>
+                <button
+                  className="btn-secondary"
+                  onClick={() =>
+                    void updateSettings({
+                      dualMode: true,
+                      activeCharacterId: "gbp-017",
+                      partnerCharacterId: "gbp-022",
+                    })
+                  }
+                  type="button"
+                >
+                  一键召唤：冰川日菜 + 冰川纱夜
+                </button>
+              </div>
+              {activePairEgg && (
+                <div className="update-box">
+                  <strong>已触发组合彩蛋：{activePairEgg.title}</strong>
+                  <span>{activePairEgg.zh}</span>
+                </div>
+              )}
+              {birthdayIds.length > 0 && (
+                <div className="update-box">
+                  <strong>今日寿星彩蛋：</strong>
+                  <span>
+                    {birthdayIds.map((id) => CHARACTER_BY_ID[id]?.nameZh).join("、")} 生日快乐！
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="card">
+              <h2>听歌律动与语音字幕</h2>
+              <label className="setting-row">
+                <span>听歌律动（WASAPI 系统音频节拍同步）</span>
+                <input
+                  type="checkbox"
+                  checked={settings.musicSync}
+                  onChange={(e) => void updateSettings({ musicSync: e.target.checked })}
+                />
+              </label>
+              <label className="setting-row">
+                <span>显示角色中日双语字幕气泡</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showSubtitles}
+                  onChange={(e) => void updateSettings({ showSubtitles: e.target.checked })}
+                />
+              </label>
+              <label className="setting-row">
+                <span>启用角色语音播放（需对应语音包）</span>
+                <input
+                  type="checkbox"
+                  checked={settings.voiceEnabled}
+                  onChange={(e) => void updateSettings({ voiceEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="setting-row">
+                <span>语音音量（{Math.round(settings.voiceVolume * 100)}%）</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.voiceVolume}
+                  onChange={(e) => void updateSettings({ voiceVolume: Number(e.target.value) })}
+                />
+              </label>
+              <div className="action-row" style={{ marginTop: 8 }}>
+                <button
+                  className="btn-secondary"
+                  onClick={() => void invoke("trigger_action", { action: "greet" })}
+                  type="button"
+                >
+                  测试问候气泡
+                </button>
+              </div>
+            </div>
+
+            <div className="card">
+              <h2>久坐提醒与番茄钟专注</h2>
+              <label className="setting-row">
+                <span>连续工作久坐 / 喝水提醒</span>
+                <select
+                  value={settings.sedentaryReminderMin}
+                  onChange={(e) =>
+                    void updateSettings({ sedentaryReminderMin: Number(e.target.value) })
+                  }
+                >
+                  <option value={30}>每 30 分钟</option>
+                  <option value={45}>每 45 分钟（默认）</option>
+                  <option value={60}>每 60 分钟</option>
+                  <option value={0}>关闭提醒</option>
+                </select>
+              </label>
+              <label className="setting-row">
+                <span>番茄钟单轮专注时长</span>
+                <select
+                  value={settings.pomodoroMinutes}
+                  onChange={(e) => void updateSettings({ pomodoroMinutes: Number(e.target.value) })}
+                >
+                  <option value={15}>15 分钟</option>
+                  <option value={25}>25 分钟（默认）</option>
+                  <option value={45}>45 分钟</option>
+                </select>
+              </label>
+              <div className="action-row" style={{ marginTop: 8 }}>
+                <button
+                  className="btn-primary"
+                  onClick={() => void invoke("trigger_action", { action: "toggle_pomodoro" })}
+                  type="button"
+                >
+                  开始 / 停止番茄钟
+                </button>
+              </div>
             </div>
           </section>
         )}
@@ -356,9 +611,9 @@ export const App: React.FC = () => {
         {tab === "updates" && (
           <section className="panel-stack">
             <div className="card">
-              <h2>程序本体更新</h2>
+              <h2>程序本体一键更新</h2>
               <p className="hint">
-                支持从 GitHub Releases 自动检查新版本；配置签名密钥后即可启用应用内一键静默更新重启。
+                检测到新版本后可直接在应用内一键下载并启动覆盖安装，无需手动打开浏览器前往 Releases 页面。
               </p>
               <div className="action-row">
                 <button
@@ -369,6 +624,16 @@ export const App: React.FC = () => {
                 >
                   {checkingUpdate ? "检查中…" : "检查程序更新"}
                 </button>
+                {updateInfo?.hasUpdate && updateInfo.installerUrl && (
+                  <button
+                    className="btn-primary"
+                    disabled={installingUpdate}
+                    onClick={() => void handleOneClickUpdate()}
+                    type="button"
+                  >
+                    {installingUpdate ? "正在下载安装…" : `一键更新至 v${updateInfo.latestVersion}`}
+                  </button>
+                )}
               </div>
               {updateInfo && (
                 <div className="update-box">
@@ -378,7 +643,7 @@ export const App: React.FC = () => {
                   </div>
                   {updateInfo.hasUpdate && (
                     <a href={updateInfo.releaseUrl} target="_blank" rel="noreferrer">
-                      前往 Release 查看或下载最新版
+                      查看本次 Release 更新说明
                     </a>
                   )}
                 </div>
@@ -386,9 +651,9 @@ export const App: React.FC = () => {
             </div>
 
             <div className="card">
-              <h2>角色资源包热更新源</h2>
+              <h2>角色与衣装资源热更新源</h2>
               <p className="hint">
-                40 名角色的基础便服与后续新角色/衣装均通过远端清单按需热更新，无需重装程序。
+                40 名角色的基础便服、新衣装与后续新乐队均通过远端清单按需热更新，免重装程序。
               </p>
               <label className="field-block">
                 <span>清单地址（catalog.json）</span>

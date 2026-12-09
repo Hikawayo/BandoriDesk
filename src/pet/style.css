@@ -8,6 +8,7 @@ body {
   background: transparent;
   user-select: none;
   -webkit-user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 #pet-root {
@@ -25,6 +26,77 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+#pet-bubble {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 20px);
+  min-width: 170px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+  z-index: 10;
+  cursor: pointer;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+#pet-bubble.hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-6px);
+  pointer-events: none;
+}
+
+.bubble-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+#bubble-speaker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.bubble-ja {
+  font-size: 11px;
+  color: #4b5563;
+  line-height: 1.35;
+}
+
+.bubble-zh {
+  font-size: 12px;
+  color: #111827;
+  font-weight: 500;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+#pomodoro-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  color: #1f242d;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+  pointer-events: none;
+}
+
+#pomodoro-badge.hidden {
+  display: none;
 }
 
 #pet-hud {
@@ -50,7 +122,7 @@ body {
   height: 28px;
   border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.84);
   backdrop-filter: blur(8px);
   color: #2b303a;
   font-size: 13px;
@@ -65,4 +137,9 @@ body {
 #pet-hud button:hover {
   background: #ffffff;
   transform: scale(1.08);
+}
+
+#pet-hud button.active {
+  background: #00aabb;
+  color: #ffffff;
 }
