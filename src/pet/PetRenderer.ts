@@ -188,14 +188,15 @@ export class PetRenderer {
 
   private getStageMetrics(layoutId: KeyboardLayoutId): StageMetrics {
     const aspect = this.SPRITE_H / this.SPRITE_W;
+    const headroom = 88;
     if (layoutId === "108") {
-      const kbCenterY = 356;
+      const kbCenterY = 356 + headroom;
       const kbHeight = 96;
       const kbTop = kbCenterY - kbHeight * 0.5;
       const drawW = 254;
       return {
         logicalW: 540,
-        logicalH: 460,
+        logicalH: 460 + headroom,
         charX: this.showMouse ? 274 : 270,
         baseCharY: kbTop + 27,
         drawW,
@@ -206,18 +207,18 @@ export class PetRenderer {
         kbHeight,
         kbTiltRad: (2.4 * Math.PI) / 180,
         mouseBaseX: 54,
-        mouseBaseY: 332,
+        mouseBaseY: 332 + headroom,
         maxMouseReach: 168,
       };
     }
     if (layoutId === "98") {
-      const kbCenterY = 355;
+      const kbCenterY = 355 + headroom;
       const kbHeight = 96;
       const kbTop = kbCenterY - kbHeight * 0.5;
       const drawW = 252;
       return {
         logicalW: 480,
-        logicalH: 450,
+        logicalH: 450 + headroom,
         charX: this.showMouse ? 236 : 240,
         baseCharY: kbTop + 25,
         drawW,
@@ -228,17 +229,17 @@ export class PetRenderer {
         kbHeight,
         kbTiltRad: (2.8 * Math.PI) / 180,
         mouseBaseX: 74,
-        mouseBaseY: 326,
+        mouseBaseY: 326 + headroom,
         maxMouseReach: 150,
       };
     }
-    const kbCenterY = 353;
+    const kbCenterY = 353 + headroom;
     const kbHeight = 74;
     const kbTop = kbCenterY - kbHeight * 0.5;
     const drawW = 246;
     return {
       logicalW: 420,
-      logicalH: 440,
+      logicalH: 440 + headroom,
       charX: this.showMouse ? 204 : 210,
       baseCharY: kbTop + 26,
       drawW,
@@ -249,7 +250,7 @@ export class PetRenderer {
       kbHeight,
       kbTiltRad: (3.4 * Math.PI) / 180,
       mouseBaseX: 72,
-      mouseBaseY: 322,
+      mouseBaseY: 322 + headroom,
       maxMouseReach: 136,
     };
   }
@@ -319,7 +320,7 @@ export class PetRenderer {
 
     const dpr = window.devicePixelRatio || 1;
     const cssW = this.canvas.clientWidth || 420;
-    const cssH = this.canvas.clientHeight || 440;
+    const cssH = this.canvas.clientHeight || 528;
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {

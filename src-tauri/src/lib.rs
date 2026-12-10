@@ -220,12 +220,12 @@ fn write_settings_to_disk(app: &AppHandle, settings: &AppSettings) -> Result<(),
 fn compute_window_logical_size(s: &AppSettings) -> (f64, f64) {
     let scale = s.scale.clamp(0.5, 2.0);
     let (base_w, base_h) = if s.dual_mode {
-        (720.0, 440.0)
+        (720.0, 528.0)
     } else {
         match s.keyboard_layout.as_str() {
-            "108" => (540.0, 460.0),
-            "98" => (480.0, 450.0),
-            _ => (420.0, 440.0),
+            "108" => (540.0, 548.0),
+            "98" => (480.0, 538.0),
+            _ => (420.0, 528.0),
         }
     };
     ((base_w * scale).round(), (base_h * scale).round())
