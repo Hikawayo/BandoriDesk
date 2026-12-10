@@ -50,7 +50,7 @@ async function bootstrap() {
   let cachedWinX = 0;
   let cachedWinY = 0;
   let cachedWinW = 420;
-  let cachedWinH = 440;
+  let cachedWinH = 528;
   let savePosTimer: number | null = null;
 
   async function syncWindowGeometry() {
@@ -474,14 +474,18 @@ async function bootstrap() {
       return;
     }
 
+    const headroomRatio = 88 / 528;
+    const stageNy = (ny - headroomRatio) / (1 - headroomRatio);
+    if (stageNy < 0) return;
+
     if (settings.dualMode) {
       if (nx < 0.5) {
-        primaryMachine.onLocalHoverMove(nx * 2, ny);
+        primaryMachine.onLocalHoverMove(nx * 2, stageNy);
       } else {
-        partnerMachine.onLocalHoverMove((nx - 0.5) * 2, ny);
+        partnerMachine.onLocalHoverMove((nx - 0.5) * 2, stageNy);
       }
     } else {
-      primaryMachine.onLocalHoverMove(nx, ny);
+      primaryMachine.onLocalHoverMove(nx, stageNy);
     }
   });
 
@@ -490,14 +494,17 @@ async function bootstrap() {
     const rect = canvas.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
+    const headroomRatio = 88 / 528;
+    const stageNy = (ny - headroomRatio) / (1 - headroomRatio);
+    if (stageNy < 0) return;
     if (settings.dualMode) {
       if (nx < 0.5) {
-        primaryMachine.onLocalClick(nx * 2, ny, e.detail);
+        primaryMachine.onLocalClick(nx * 2, stageNy, e.detail);
       } else {
-        partnerMachine.onLocalClick((nx - 0.5) * 2, ny, e.detail);
+        partnerMachine.onLocalClick((nx - 0.5) * 2, stageNy, e.detail);
       }
     } else {
-      primaryMachine.onLocalClick(nx, ny, e.detail);
+      primaryMachine.onLocalClick(nx, stageNy, e.detail);
     }
   });
 
