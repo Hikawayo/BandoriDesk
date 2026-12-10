@@ -494,6 +494,34 @@ fn get_installed_characters(app: AppHandle) -> Result<Vec<InstalledCharacterInfo
     Ok(list)
 }
 
+fn describe_error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !parts.last().map_or(false, |prev| prev.contains(&s)) {
+            parts.push(s);
+        }
+        cur = src.source();
+    }
+    parts.join(" -> ")
+}
+
+fn build_http_clients(timeout_secs: u64) -> Result<(reqwest::Client, reqwest::Client), String> {
+    let direct = reqwest::Client::builder()
+        .user_agent("BandoriDesk/2.0")
+        .no_proxy()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let system = reqwest::Client::builder()
+        .user_agent("BandoriDesk/2.0")
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok((direct, system))
+}
+
 #[tauri::command]
 async fn fetch_remote_catalog(
     state: tauri::State<'_, SettingsState>,
@@ -503,45 +531,70 @@ async fn fetch_remote_catalog(
         (s.catalog_url.trim().to_string(), s.mirror_prefix.trim().to_string())
     };
 
-    let mut candidates: Vec<String> = Vec::new();
-    let push_unique = |list: &mut Vec<String>, url: String| {
-        if !url.is_empty() && !list.contains(&url) {
-            list.push(url);
+    let (direct_client, system_client) = build_http_clients(15)?;
+
+    // (url, prefer_direct_first)
+    let mut candidates: Vec<(String, bool)> = Vec::new();
+    let push_unique = |list: &mut Vec<(String, bool)>, url: String, prefer_direct: bool| {
+        if !url.is_empty() && !list.iter().any(|(u, _)| u == &url) {
+            list.push((url, prefer_direct));
         }
     };
 
     if !catalog_url.is_empty() {
-        push_unique(&mut candidates, apply_mirror(&catalog_url, &mirror_prefix));
+        let resolved = apply_mirror(&catalog_url, &mirror_prefix);
+        let is_cn = resolved.contains("hikawayo.site");
+        push_unique(&mut candidates, resolved, is_cn);
     }
-    push_unique(&mut candidates, DEFAULT_CATALOG_URL.to_string());
+    push_unique(&mut candidates, DEFAULT_CATALOG_URL.to_string(), true);
     if !mirror_prefix.is_empty() {
-        push_unique(&mut candidates, apply_mirror(GITHUB_CATALOG_URL, &mirror_prefix));
+        push_unique(
+            &mut candidates,
+            apply_mirror(GITHUB_CATALOG_URL, &mirror_prefix),
+            true,
+        );
     }
-    push_unique(&mut candidates, GITHUB_CATALOG_URL.to_string());
+    push_unique(&mut candidates, GITHUB_CATALOG_URL.to_string(), false);
     for mirror in FALLBACK_MIRRORS {
-        push_unique(&mut candidates, apply_mirror(GITHUB_CATALOG_URL, mirror));
+        push_unique(&mut candidates, apply_mirror(GITHUB_CATALOG_URL, mirror), true);
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("BandoriDesk/2.0")
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut errors: Vec<String> = Vec::new();
+    for (url, prefer_direct) in candidates {
+        let clients: [(&str, &reqwest::Client); 2] = if prefer_direct {
+            [("直连", &direct_client), ("系统代理", &system_client)]
+        } else {
+            [("系统代理", &system_client), ("直连", &direct_client)]
+        };
 
-    let mut last_err = String::from("未知网络错误");
-    for url in candidates {
-        match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.json::<RemoteCatalog>().await {
-                Ok(cat) if !cat.characters.is_empty() => return Ok(cat),
-                Ok(_) => last_err = format!("{} 返回空清单", url),
-                Err(e) => last_err = format!("{} JSON 解析失败: {}", url, e),
-            },
-            Ok(resp) => last_err = format!("{} 返回 HTTP {}", url, resp.status()),
-            Err(e) => last_err = format!("{} 请求失败: {}", url, e),
+        for (mode, client) in clients {
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<RemoteCatalog>().await {
+                    Ok(cat) if !cat.characters.is_empty() => return Ok(cat),
+                    Ok(_) => errors.push(format!("[{}] {} 返回空清单", mode, url)),
+                    Err(e) => errors.push(format!(
+                        "[{}] {} JSON 解析失败: {}",
+                        mode,
+                        url,
+                        describe_error_chain(&e)
+                    )),
+                },
+                Ok(resp) => errors.push(format!("[{}] {} HTTP {}", mode, url, resp.status())),
+                Err(e) => errors.push(format!(
+                    "[{}] {} -> {}",
+                    mode,
+                    url,
+                    describe_error_chain(&e)
+                )),
+            }
         }
     }
 
-    Err(format!("清单源均不可达（最后错误：{}）", last_err))
+    let primary_err = errors
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "未知网络错误".to_string());
+    Err(format!("清单源均不可达（主源错误：{}）", primary_err))
 }
 
 #[tauri::command]
@@ -559,58 +612,79 @@ async fn download_character_pack(
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("{}.zip", entry.id));
 
-    let mut candidates: Vec<String> = Vec::new();
-    let push_unique = |list: &mut Vec<String>, url: String| {
-        if !url.is_empty() && !list.contains(&url) {
-            list.push(url);
+    let (direct_client, system_client) = build_http_clients(45)?;
+
+    let mut candidates: Vec<(String, bool)> = Vec::new();
+    let push_unique = |list: &mut Vec<(String, bool)>, url: String, prefer_direct: bool| {
+        if !url.is_empty() && !list.iter().any(|(u, _)| u == &url) {
+            list.push((url, prefer_direct));
         }
     };
 
+    let primary_url = apply_mirror(&entry.download_url, &mirror_prefix);
+    let primary_is_cn = primary_url.contains("hikawayo.site");
+    push_unique(&mut candidates, primary_url, primary_is_cn);
     push_unique(
         &mut candidates,
-        apply_mirror(&entry.download_url, &mirror_prefix),
+        format!("{}/{}", TENCENT_ASSET_BASE, zip_name),
+        true,
     );
-    push_unique(&mut candidates, format!("{}/{}", TENCENT_ASSET_BASE, zip_name));
     let gh_zip = format!("{}/{}", GITHUB_ASSET_BASE, zip_name);
     if !mirror_prefix.is_empty() {
-        push_unique(&mut candidates, apply_mirror(&gh_zip, &mirror_prefix));
+        push_unique(&mut candidates, apply_mirror(&gh_zip, &mirror_prefix), true);
     }
-    push_unique(&mut candidates, gh_zip.clone());
+    push_unique(&mut candidates, gh_zip.clone(), false);
     for mirror in FALLBACK_MIRRORS {
-        push_unique(&mut candidates, apply_mirror(&gh_zip, mirror));
+        push_unique(&mut candidates, apply_mirror(&gh_zip, mirror), true);
     }
-
-    let client = reqwest::Client::builder()
-        .user_agent("BandoriDesk/2.0")
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|e| e.to_string())?;
 
     let mut downloaded_bytes: Option<Vec<u8>> = None;
-    let mut last_err = String::from("未知网络错误");
-    for url in candidates {
-        match client.get(&url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) => {
-                    if !entry.sha256.is_empty() {
-                        let digest = hex::encode(Sha256::digest(&b));
-                        if digest != entry.sha256.to_lowercase() {
-                            last_err = format!("{} SHA-256 校验不匹配", url);
-                            continue;
+    let mut errors: Vec<String> = Vec::new();
+    'outer: for (url, prefer_direct) in candidates {
+        let clients: [(&str, &reqwest::Client); 2] = if prefer_direct {
+            [("直连", &direct_client), ("系统代理", &system_client)]
+        } else {
+            [("系统代理", &system_client), ("直连", &direct_client)]
+        };
+        for (mode, client) in clients {
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(b) => {
+                        if !entry.sha256.is_empty() {
+                            let digest = hex::encode(Sha256::digest(&b));
+                            if digest != entry.sha256.to_lowercase() {
+                                errors.push(format!("[{}] {} SHA-256 校验不匹配", mode, url));
+                                continue;
+                            }
                         }
+                        downloaded_bytes = Some(b.to_vec());
+                        break 'outer;
                     }
-                    downloaded_bytes = Some(b.to_vec());
-                    break;
-                }
-                Err(e) => last_err = format!("{} 读取失败: {}", url, e),
-            },
-            Ok(resp) => last_err = format!("{} 返回 HTTP {}", url, resp.status()),
-            Err(e) => last_err = format!("{} 请求失败: {}", url, e),
+                    Err(e) => errors.push(format!(
+                        "[{}] {} 读取失败: {}",
+                        mode,
+                        url,
+                        describe_error_chain(&e)
+                    )),
+                },
+                Ok(resp) => errors.push(format!("[{}] {} HTTP {}", mode, url, resp.status())),
+                Err(e) => errors.push(format!(
+                    "[{}] {} -> {}",
+                    mode,
+                    url,
+                    describe_error_chain(&e)
+                )),
+            }
         }
     }
 
-    let bytes = downloaded_bytes
-        .ok_or_else(|| format!("所有下载源均失败（最后错误：{}）", last_err))?;
+    let bytes = downloaded_bytes.ok_or_else(|| {
+        let primary_err = errors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "未知网络错误".to_string());
+        format!("所有下载源均失败（主源错误：{}）", primary_err)
+    })?;
 
     let char_root = assets_root(&app)?.join(&entry.id);
     fs::create_dir_all(&char_root).map_err(|e| e.to_string())?;
