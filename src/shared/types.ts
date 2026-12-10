@@ -163,7 +163,7 @@ export interface SubtitlePayload {
 }
 
 export const DEFAULT_CATALOG_URL =
-  "https://github.com/Hikawayo/BandoriDesk/releases/download/assets-v1/catalog.json";
+  "https://hikawayo.site/bandoridesk/assets/catalog.json";
 
 export const DEFAULT_SETTINGS: AppSettings = {
   activeCharacterId: "gbp-017",
