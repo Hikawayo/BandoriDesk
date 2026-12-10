@@ -50,7 +50,7 @@ async function bootstrap() {
   let cachedWinX = 0;
   let cachedWinY = 0;
   let cachedWinW = 420;
-  let cachedWinH = 528;
+  let cachedWinH = 576;
   let savePosTimer: number | null = null;
 
   async function syncWindowGeometry() {
@@ -474,7 +474,7 @@ async function bootstrap() {
       return;
     }
 
-    const headroomRatio = 88 / 528;
+    const headroomRatio = 136 / 576;
     const stageNy = (ny - headroomRatio) / (1 - headroomRatio);
     if (stageNy < 0) return;
 
@@ -494,7 +494,7 @@ async function bootstrap() {
     const rect = canvas.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
-    const headroomRatio = 88 / 528;
+    const headroomRatio = 136 / 576;
     const stageNy = (ny - headroomRatio) / (1 - headroomRatio);
     if (stageNy < 0) return;
     if (settings.dualMode) {

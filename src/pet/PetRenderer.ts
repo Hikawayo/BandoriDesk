@@ -188,7 +188,7 @@ export class PetRenderer {
 
   private getStageMetrics(layoutId: KeyboardLayoutId): StageMetrics {
     const aspect = this.SPRITE_H / this.SPRITE_W;
-    const headroom = 88;
+    const headroom = 136;
     if (layoutId === "108") {
       const kbCenterY = 356 + headroom;
       const kbHeight = 96;
@@ -320,7 +320,7 @@ export class PetRenderer {
 
     const dpr = window.devicePixelRatio || 1;
     const cssW = this.canvas.clientWidth || 420;
-    const cssH = this.canvas.clientHeight || 528;
+    const cssH = this.canvas.clientHeight || 576;
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
