@@ -48,3 +48,29 @@ jobs:
           files: |
             dist-assets/packages/*.zip
             dist-assets/packages/catalog.json
+
+      - name: Sync asset packs to hikawayo.site (Tencent Cloud China Mirror)
+        if: ${{ secrets.TENCENT_SSH_KEY != '' && secrets.TENCENT_HOST != '' }}
+        env:
+          TENCENT_SSH_KEY: ${{ secrets.TENCENT_SSH_KEY }}
+          TENCENT_HOST: ${{ secrets.TENCENT_HOST }}
+          TENCENT_USER: ${{ secrets.TENCENT_USER || 'ubuntu' }}
+        run: |
+          mkdir -p dist-assets/tencent ~/.ssh
+          cp dist-assets/packages/*.zip dist-assets/tencent/
+          python3 - << 'PY'
+          import json, pathlib
+          src = pathlib.Path("dist-assets/packages/catalog.json")
+          dst = pathlib.Path("dist-assets/tencent/catalog.json")
+          data = json.loads(src.read_text(encoding="utf-8"))
+          for item in data.get("characters", []):
+              fname = item["downloadUrl"].rsplit("/", 1)[-1]
+              item["downloadUrl"] = f"https://hikawayo.site/bandoridesk/assets/{fname}"
+          dst.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+          PY
+          printf '%s\n' "$TENCENT_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$TENCENT_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new" \
+            dist-assets/tencent/ "${TENCENT_USER}@${TENCENT_HOST}:/srv/bandoridesk/assets/"
+          rm -f ~/.ssh/deploy_key

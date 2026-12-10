@@ -92,7 +92,9 @@ export const App: React.FC = () => {
     }
   }
 
-  async function refreshCatalog(showFeedback = true): Promise<CatalogCharacterEntry[]> {
+  async function refreshCatalog(
+    showFeedback = true,
+  ): Promise<{ list: CatalogCharacterEntry[]; error?: string }> {
     setCatalogLoading(true);
     try {
       const remote = await invoke<RemoteCatalog>("fetch_remote_catalog");
@@ -100,12 +102,13 @@ export const App: React.FC = () => {
       if (showFeedback) {
         setStatusMsg(`已同步远端清单（共 ${remote.characters.length} 套角色/衣装包）`);
       }
-      return remote.characters;
+      return { list: remote.characters };
     } catch (err) {
+      const errText = String(err);
       if (showFeedback) {
-        setStatusMsg(`清单获取失败：${String(err)}`);
+        setStatusMsg(`清单获取失败：${errText}`);
       }
-      return [];
+      return { list: [], error: errText };
     } finally {
       setCatalogLoading(false);
     }
@@ -185,11 +188,15 @@ export const App: React.FC = () => {
 
     if (!remoteMatch) {
       setStatusMsg("正在同步远端清单，请稍候…");
-      const synced = await refreshCatalog(false);
+      const { list: synced, error } = await refreshCatalog(false);
       remotePacks = synced.filter((item) => item.id === charId);
       remoteMatch = remotePacks.find((p) => p.costumeId === costumeId) ?? remotePacks[0];
       if (!remoteMatch) {
-        setStatusMsg("未在远端清单中找到该角色资源包，请检查网络或镜像前缀");
+        setStatusMsg(
+          error
+            ? `远端清单同步失败：${error}`
+            : "未在远端清单中找到该角色资源包，请检查网络或镜像前缀",
+        );
         return;
       }
     }
@@ -214,12 +221,19 @@ export const App: React.FC = () => {
     batchCancelRef.current = false;
 
     let remoteEntries = catalogList;
+    let syncError: string | undefined;
     if (remoteEntries.length === 0) {
       setStatusMsg("正在同步远端角色清单…");
-      remoteEntries = await refreshCatalog(false);
+      const synced = await refreshCatalog(false);
+      remoteEntries = synced.list;
+      syncError = synced.error;
     }
     if (remoteEntries.length === 0) {
-      setStatusMsg("未能获取远端清单，请检查网络或加速镜像设置");
+      setStatusMsg(
+        syncError
+          ? `远端清单同步失败：${syncError}`
+          : "未能获取远端清单，请检查网络或加速镜像设置",
+      );
       return;
     }
 
