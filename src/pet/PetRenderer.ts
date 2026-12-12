@@ -208,7 +208,7 @@ export class PetRenderer {
         kbTiltRad: (2.4 * Math.PI) / 180,
         mouseBaseX: 54,
         mouseBaseY: 332 + headroom,
-        maxMouseReach: 168,
+        maxMouseReach: 218,
       };
     }
     if (layoutId === "98") {
@@ -230,7 +230,7 @@ export class PetRenderer {
         kbTiltRad: (2.8 * Math.PI) / 180,
         mouseBaseX: 74,
         mouseBaseY: 326 + headroom,
-        maxMouseReach: 150,
+        maxMouseReach: 168,
       };
     }
     const kbCenterY = 353 + headroom;
