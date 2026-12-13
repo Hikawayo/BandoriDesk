@@ -43,6 +43,7 @@ export const App: React.FC = () => {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
     running: boolean;
+    cancelled: boolean;
     done: number;
     total: number;
     failed: number;
@@ -251,6 +252,7 @@ export const App: React.FC = () => {
     let failed = 0;
     setBatchProgress({
       running: true,
+      cancelled: false,
       done: 0,
       total: pending.length,
       failed: 0,
@@ -262,6 +264,7 @@ export const App: React.FC = () => {
       setDownloadingKey(`${entry.id}:${entry.costumeId}`);
       setBatchProgress({
         running: true,
+        cancelled: false,
         done,
         total: pending.length,
         failed,
@@ -276,6 +279,7 @@ export const App: React.FC = () => {
       done += 1;
       setBatchProgress({
         running: true,
+        cancelled: false,
         done,
         total: pending.length,
         failed,
@@ -287,6 +291,7 @@ export const App: React.FC = () => {
     const cancelled = batchCancelRef.current;
     setBatchProgress({
       running: false,
+      cancelled,
       done,
       total: pending.length,
       failed,
@@ -469,6 +474,7 @@ export const App: React.FC = () => {
               <div className="action-row">
                 {batchProgress?.running ? (
                   <button
+                    key="btn-batch-stop"
                     className="btn-secondary"
                     onClick={() => {
                       batchCancelRef.current = true;
@@ -479,6 +485,7 @@ export const App: React.FC = () => {
                   </button>
                 ) : (
                   <button
+                    key="btn-batch-start"
                     className="btn-primary"
                     disabled={catalogLoading || downloadingKey !== null}
                     onClick={() => void handleDownloadAllCharacters()}
@@ -506,9 +513,11 @@ export const App: React.FC = () => {
                   <span>
                     {batchProgress.running
                       ? `正在下载：${batchProgress.currentName}`
-                      : batchProgress.failed > 0
-                        ? `下载结束（失败 ${batchProgress.failed} 个）`
-                        : "全部角色资源下载完成"}
+                      : batchProgress.cancelled
+                        ? "已停止下载"
+                        : batchProgress.failed > 0
+                          ? `下载结束（失败 ${batchProgress.failed} 个）`
+                          : "全部角色资源下载完成"}
                   </span>
                   <strong>
                     {batchProgress.done} / {batchProgress.total}（
@@ -517,7 +526,11 @@ export const App: React.FC = () => {
                 </div>
                 <div className="progress-track">
                   <div
-                    className="progress-fill"
+                    className={
+                      !batchProgress.running && (batchProgress.cancelled || batchProgress.failed > 0)
+                        ? "progress-fill warn"
+                        : "progress-fill"
+                    }
                     style={{
                       width: `${Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%`,
                     }}

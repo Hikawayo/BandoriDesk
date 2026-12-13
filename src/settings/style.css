@@ -66,6 +66,16 @@ body {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tab:not(.active):hover {
+  color: var(--text);
+}
+
+.tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(0, 170, 187, 0.22);
 }
 
 .tab.active {
@@ -113,6 +123,17 @@ body {
   border-radius: 999px;
   font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pill:not(.active):hover {
+  border-color: #cbd0d8;
+  background: #faf9f6;
+}
+
+.pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(0, 170, 187, 0.22);
 }
 
 .pill.active {
@@ -143,12 +164,17 @@ body {
   border-radius: 12px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.12s ease;
+  transition: border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
 }
 
 .char-card:hover {
   border-color: var(--char-color);
   transform: translateY(-1px);
+}
+
+.char-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(0, 170, 187, 0.22);
 }
 
 .char-card.active {
@@ -253,6 +279,10 @@ body {
   border-top: none;
 }
 
+.setting-row span {
+  font-variant-numeric: tabular-nums;
+}
+
 .setting-row input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
@@ -332,6 +362,11 @@ body {
   background: #e2e5eb;
   outline: none;
   cursor: pointer;
+  transition: box-shadow 0.15s ease;
+}
+
+.setting-row input[type="range"]:focus-visible {
+  box-shadow: 0 0 0 3px rgba(0, 170, 187, 0.22);
 }
 
 .setting-row input[type="range"]::-webkit-slider-thumb {
@@ -343,11 +378,15 @@ body {
   background: var(--accent);
   border: 2px solid #ffffff;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
-  transition: transform 0.12s ease;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 
 .setting-row input[type="range"]::-webkit-slider-thumb:hover {
   transform: scale(1.1);
+}
+
+.setting-row input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(0, 170, 187, 0.28);
 }
 
 .batch-progress {
@@ -367,6 +406,10 @@ body {
   margin-bottom: 8px;
 }
 
+.batch-progress-head strong {
+  font-variant-numeric: tabular-nums;
+}
+
 .progress-track {
   width: 100%;
   height: 8px;
@@ -379,7 +422,11 @@ body {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #00aabb, #3cd2a5);
-  transition: width 0.22s ease;
+  transition: width 0.12s linear;
+}
+
+.progress-fill.warn {
+  background: linear-gradient(90deg, #f4a524, #f59e0b);
 }
 
 .emotion-row,
@@ -419,7 +466,7 @@ body {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: opacity 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  transition: opacity 0.15s ease, border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .btn-primary:disabled,
@@ -434,10 +481,25 @@ body {
   color: #ffffff;
 }
 
+.btn-primary:not(:disabled):hover {
+  background: #0095a5;
+}
+
 .btn-secondary {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
+}
+
+.btn-secondary:not(:disabled):hover {
+  border-color: #cbd0d8;
+  background: #f9f9f7;
+}
+
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(0, 170, 187, 0.22);
 }
 
 .update-box {
@@ -449,4 +511,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.update-box .btn-secondary {
+  align-self: flex-start;
 }

@@ -158,7 +158,48 @@ body {
   transform: scale(1.08);
 }
 
+#pet-hud button:focus-visible {
+  outline: 2px solid #00aabb;
+  outline-offset: 2px;
+}
+
 #pet-hud button.active {
   background: #00aabb;
   color: #ffffff;
+}
+
+@media (max-height: 360px), (max-width: 280px) {
+  #pet-bubble {
+    bottom: calc(76.4% + 6px);
+    max-width: calc(100vw - 12px);
+    min-width: 112px;
+    padding: 3px 7px;
+    border-radius: 8px;
+  }
+  #bubble-speaker,
+  .bubble-ja {
+    font-size: 9px;
+    line-height: 1.2;
+  }
+  .bubble-zh {
+    font-size: 9.5px;
+    line-height: 1.24;
+    margin-top: 1px;
+  }
+  #pomodoro-badge {
+    left: 5px;
+    bottom: 5px;
+    padding: 2px 7px;
+    font-size: 10px;
+  }
+  #pet-hud {
+    right: 5px;
+    bottom: 5px;
+    gap: 4px;
+  }
+  #pet-hud button {
+    width: 22px;
+    height: 22px;
+    font-size: 11px;
+  }
 }
